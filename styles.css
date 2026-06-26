@@ -847,10 +847,6 @@ input:where([type='file']):focus {
   margin: 16px;
 }
 
-.mb-lg {
-  margin-bottom: 24px;
-}
-
 .mb-md {
   margin-bottom: 16px;
 }
@@ -1387,6 +1383,10 @@ input:where([type='file']):focus {
 
 .pr-xs {
   padding-right: 4px;
+}
+
+.pt-\[40px\] {
+  padding-top: 40px;
 }
 
 .text-left {
