@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html class="dark" lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dloader — Download Manager</title>
+  <link rel="stylesheet" href="styles.css" />
+  <style>
+    html, body {
+      width: 100% !important;
+      height: auto !important;
+      min-height: 100vh;
+      overflow-y: auto !important;
+    }
+  </style>
+</head>
+<body class="bg-bg text-ink font-sans text-[13px] leading-[18px] antialiased min-h-screen flex flex-col">
+  <header class="h-[56px] px-6 bg-surface border-b border-line flex items-center justify-between sticky top-0 z-10">
+    <div class="flex items-center gap-2.5">
+      <img src="images/logo.png" alt="Dloader" class="w-7 h-7 rounded-[7px]" />
+      <span class="text-[16px] font-semibold tracking-[-0.01em] text-ink">Dloader</span>
+      <span class="text-[12px] text-ink-muted">Download Manager</span>
+    </div>
+    <div class="flex items-center gap-3">
+      <span id="mgr-engine-pill" class="px-2.5 py-1 rounded-md bg-raised border border-line text-[12px] text-ink-secondary font-mono">Checking engine…</span>
+      <button id="mgr-clear-done" type="button" class="h-8 px-3 rounded-md bg-raised border border-line text-[12px] font-medium text-ink-secondary hover:text-ink transition-colors">Clear done</button>
+    </div>
+  </header>
+
+  <main class="w-full max-w-[820px] mx-auto px-6 py-6 flex flex-col gap-6 flex-1">
+    <section class="flex flex-col gap-3">
+      <div class="flex items-center justify-between">
+        <h2 class="text-[14px] font-semibold text-ink">Active &amp; Recent Queue</h2>
+        <span id="mgr-queue-count" class="text-[12px] font-mono tabular-nums text-ink-muted">0 active</span>
+      </div>
+      <div id="mgr-queue" class="flex flex-col gap-2.5"></div>
+    </section>
+
+    <section class="flex flex-col gap-3">
+      <div class="flex items-center justify-between">
+        <h2 class="text-[14px] font-semibold text-ink">Saved History</h2>
+        <button id="mgr-clear-history" type="button" class="text-[12px] text-ink-secondary hover:text-negative transition-colors">Clear history</button>
+      </div>
+      <div id="mgr-history" class="flex flex-col gap-2"></div>
+    </section>
+  </main>
+
+  <script src="manager.js"></script>
+</body>
+</html>

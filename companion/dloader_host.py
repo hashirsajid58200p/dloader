@@ -1,0 +1,538 @@
+#!/usr/bin/env python3
+"""
+Dloader Native Messaging Host (zero external Python dependencies)
+Bridges the Dloader Chrome/Firefox extension to local yt-dlp + ffmpeg (+ optional aria2c)
+for full-speed SD->4K/8K downloads, real MP3 with metadata, and zero-drop background disk writes.
+"""
+
+import json
+import os
+import re
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import threading
+import time
+
+STDOUT_LOCK = threading.Lock()
+ACTIVE_PROCS = {}  # job_id -> subprocess.Popen
+PROCS_LOCK = threading.Lock()
+
+
+def send_message(payload):
+    encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    with STDOUT_LOCK:
+        sys.stdout.buffer.write(struct.pack("<I", len(encoded)))
+        sys.stdout.buffer.write(encoded)
+        sys.stdout.buffer.flush()
+
+
+def read_message():
+    raw_len = sys.stdin.buffer.read(4)
+    if not raw_len or len(raw_len) < 4:
+        return None
+    msg_len = struct.unpack("<I", raw_len)[0]
+    if msg_len == 0 or msg_len > 32 * 1024 * 1024:
+        return None
+    raw_body = sys.stdin.buffer.read(msg_len)
+    if not raw_body:
+        return None
+    return json.loads(raw_body.decode("utf-8"))
+
+
+def get_download_dir():
+    home = os.path.expanduser("~")
+    # Handle sandboxed profile homes gracefully on Linux
+    user = os.environ.get("USER") or os.environ.get("USERNAME")
+    if user and os.path.isdir(f"/home/{user}/Downloads"):
+        dl_dir = f"/home/{user}/Downloads"
+    else:
+        dl_dir = os.path.join(home, "Downloads")
+    os.makedirs(dl_dir, exist_ok=True)
+    return dl_dir
+
+
+def get_tool_version(cmd, args):
+    path = shutil.which(cmd)
+    if not path:
+        return None
+    try:
+        res = subprocess.run([path] + args, capture_output=True, text=True, timeout=5)
+        out = (res.stdout or res.stderr or "").strip().splitlines()
+        return out[0].strip() if out else "installed"
+    except Exception:
+        return "installed"
+
+
+def quality_tier(height):
+    if height >= 4320:
+        return "8K UHD"
+    if height >= 2160:
+        return "4K UHD"
+    if height >= 1440:
+        return "2K QHD"
+    if height >= 1080:
+        return "FHD"
+    if height >= 720:
+        return "HD"
+    if height > 0:
+        return "SD"
+    return ""
+
+
+def resolution_label(height):
+    if height >= 4320:
+        return "4320p 8K"
+    if height >= 2160:
+        return "2160p 4K"
+    if height >= 1440:
+        return "1440p"
+    if height > 0:
+        return f"{height}p"
+    return "Auto"
+
+
+def clean_codec(vcodec):
+    c = (vcodec or "").lower()
+    if c.startswith("avc") or "h264" in c:
+        return "H.264"
+    if c.startswith("av01") or "av1" in c:
+        return "AV1"
+    if c.startswith("vp9") or c.startswith("vp09"):
+        return "VP9"
+    if c.startswith("hev") or c.startswith("hvc"):
+        return "HEVC"
+    return ""
+
+
+def handle_ping(msg):
+    req_id = msg.get("reqId")
+    yt_dlp_ver = get_tool_version("yt-dlp", ["--version"])
+    ffmpeg_ver = get_tool_version("ffmpeg", ["-version"])
+    aria2_ver = get_tool_version("aria2c", ["--version"])
+    send_message({
+        "type": "PING_RESULT",
+        "reqId": req_id,
+        "ok": bool(yt_dlp_ver),
+        "ytDlp": yt_dlp_ver,
+        "ffmpeg": bool(ffmpeg_ver),
+        "aria2c": bool(aria2_ver),
+        "downloadDir": get_download_dir(),
+    })
+
+
+def build_ytdlp_base_args(headers=None):
+    args = ["yt-dlp", "--no-playlist", "--no-warnings"]
+    if shutil.which("node"):
+        args += ["--js-runtimes", "node"]
+    elif shutil.which("deno"):
+        args += ["--js-runtimes", "deno"]
+    if headers:
+        ref = headers.get("referer") or headers.get("Referer")
+        org = headers.get("origin") or headers.get("Origin")
+        if ref:
+            args += ["--add-header", f"Referer:{ref}"]
+        if org:
+            args += ["--add-header", f"Origin:{org}"]
+    return args
+
+
+def handle_extract(msg):
+    req_id = msg.get("reqId")
+    url = msg.get("url", "")
+    headers = msg.get("headers") or {}
+    if not url:
+        send_message({"type": "EXTRACT_RESULT", "reqId": req_id, "ok": False, "error": "Missing URL"})
+        return
+
+    cmd = build_ytdlp_base_args(headers) + ["-J", url]
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
+        if res.returncode != 0 or not res.stdout.strip():
+            err_line = (res.stderr or "Extraction failed").strip().splitlines()[-1]
+            send_message({"type": "EXTRACT_RESULT", "reqId": req_id, "ok": False, "error": err_line[:180]})
+            return
+
+        info = json.loads(res.stdout)
+        raw_formats = info.get("formats") or []
+        duration = info.get("duration") or 0
+
+        # Estimate best audio bitrate/size for paired video+audio size calculation
+        audios = [
+            f for f in raw_formats
+            if (f.get("vcodec") in (None, "none")) and (f.get("acodec") not in (None, "none"))
+        ]
+        audios.sort(key=lambda a: (a.get("abr") or a.get("tbr") or 0), reverse=True)
+        best_audio = audios[0] if audios else None
+        best_audio_bytes = (
+            (best_audio.get("filesize") or best_audio.get("filesize_approx") or 0)
+            if best_audio else 0
+        )
+        if not best_audio_bytes and best_audio and duration:
+            best_audio_bytes = int(((best_audio.get("abr") or 128) * 1000 * duration) / 8)
+
+        video_by_key = {}
+        for f in raw_formats:
+            vcodec = f.get("vcodec")
+            if not vcodec or vcodec == "none":
+                continue
+            h = int(f.get("height") or 0)
+            if h < 144:
+                continue
+            fps = float(f.get("fps") or 30)
+            tbr = float(f.get("tbr") or f.get("vbr") or 0)
+            ext = (f.get("ext") or "mp4").lower()
+            is_mp4_compat = ext == "mp4" or clean_codec(vcodec) in ("H.264", "AV1", "HEVC")
+            has_audio = f.get("acodec") not in (None, "none")
+
+            key = f"{h}_{'60' if fps >= 50 else '30'}"
+            prev = video_by_key.get(key)
+            if prev:
+                # Prefer H.264/MP4 compatibility, then higher bitrate
+                if prev["_compat"] and not is_mp4_compat:
+                    continue
+                if prev["_compat"] == is_mp4_compat and prev["_tbr"] >= tbr:
+                    continue
+
+            size = f.get("filesize") or f.get("filesize_approx") or 0
+            if not size and duration and tbr:
+                size = int((tbr * 1000 * duration) / 8)
+            if not has_audio:
+                size += best_audio_bytes
+
+            video_by_key[key] = {
+                "formatId": f.get("format_id"),
+                "url": url,
+                "height": h,
+                "width": int(f.get("width") or 0),
+                "bandwidth": int(tbr * 1000),
+                "fps": int(round(fps)),
+                "codec": clean_codec(vcodec),
+                "tier": quality_tier(h),
+                "label": resolution_label(h),
+                "ext": "mp4",
+                "protocol": "native",
+                "hasVideo": True,
+                "hasAudio": True,
+                "sizeBytes": int(size),
+                "_compat": is_mp4_compat,
+                "_tbr": tbr,
+            }
+
+        formats = sorted(
+            video_by_key.values(),
+            key=lambda x: (x["height"], x["fps"], x["bandwidth"]),
+            reverse=True,
+        )
+        for item in formats:
+            item.pop("_compat", None)
+            item.pop("_tbr", None)
+
+        # Add clean Audio options (MP3 320k/192k/128k + M4A Original)
+        for kbps in (320, 192, 128):
+            formats.append({
+                "formatId": f"mp3_{kbps}",
+                "url": url,
+                "height": 0,
+                "bandwidth": kbps * 1000,
+                "mp3Bitrate": kbps * 1000,
+                "codec": "MP3",
+                "tier": "Audio",
+                "label": f"MP3 · {kbps}k",
+                "ext": "mp3",
+                "protocol": "native_mp3",
+                "hasVideo": False,
+                "hasAudio": True,
+                "sizeBytes": int((kbps * 1000 * duration) / 8) if duration else 0,
+            })
+
+        if best_audio:
+            formats.append({
+                "formatId": best_audio.get("format_id") or "bestaudio",
+                "url": url,
+                "height": 0,
+                "bandwidth": int((best_audio.get("abr") or 128) * 1000),
+                "codec": "AAC" if best_audio.get("ext") == "m4a" else (best_audio.get("acodec") or "").upper(),
+                "tier": "Original",
+                "label": "M4A Original",
+                "ext": "m4a",
+                "protocol": "native_audio",
+                "hasVideo": False,
+                "hasAudio": True,
+                "sizeBytes": int(best_audio_bytes),
+            })
+
+        # Subtitles (prefer human subtitles, fallback to automatic English)
+        subtitles = []
+        raw_subs = info.get("subtitles") or {}
+        for lang, tracks in list(raw_subs.items())[:8]:
+            vtt = next((t for t in tracks if t.get("ext") == "vtt" and t.get("url")), None)
+            if vtt:
+                subtitles.append({
+                    "url": vtt["url"],
+                    "label": vtt.get("name") or lang,
+                    "lang": lang,
+                })
+
+        send_message({
+            "type": "EXTRACT_RESULT",
+            "reqId": req_id,
+            "ok": True,
+            "media": {
+                "id": info.get("id") or "",
+                "sourceUrl": info.get("webpage_url") or url,
+                "title": info.get("title") or "Video",
+                "thumbnail": info.get("thumbnail") or "",
+                "duration": duration,
+                "formats": formats,
+                "subtitles": subtitles,
+            },
+        })
+    except Exception as exc:
+        send_message({"type": "EXTRACT_RESULT", "reqId": req_id, "ok": False, "error": str(exc)[:180]})
+
+
+def parse_float(val, default=0.0):
+    try:
+        if val in (None, "", "NA", "None"):
+            return default
+        return float(str(val).replace("%", "").strip())
+    except Exception:
+        return default
+
+
+def parse_int(val, default=0):
+    try:
+        if val in (None, "", "NA", "None"):
+            return default
+        return int(float(str(val).strip()))
+    except Exception:
+        return default
+
+
+def handle_download(msg):
+    job_id = msg.get("jobId")
+    url = msg.get("url", "")
+    filename = msg.get("filename") or "%(title).90s.%(ext)s"
+    fmt = msg.get("format") or {}
+    headers = msg.get("headers") or {}
+    threads = max(2, min(16, int(msg.get("threads") or 8)))
+
+    dl_dir = get_download_dir()
+    base_name = os.path.splitext(os.path.basename(filename))[0]
+    out_template = os.path.join(dl_dir, f"{base_name}.%(ext)s")
+
+    cmd = build_ytdlp_base_args(headers)
+    cmd += [
+        "--concurrent-fragments", str(threads),
+        "--newline",
+        "--progress-template",
+        "DLOADER_PROG:%(progress.status)s|%(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(progress.fragment_index)s|%(progress.fragment_count)s",
+        "--print", "after_move:DLOADER_FILE:%(filepath)s",
+        "-o", out_template,
+    ]
+
+    protocol = fmt.get("protocol") or "native"
+    fmt_id = fmt.get("formatId")
+    height = int(fmt.get("height") or 0)
+
+    # Use aria2c acceleration for direct / single-file HTTP streams when installed
+    if shutil.which("aria2c") and protocol not in ("hls",):
+        cmd += ["--downloader", "aria2c", "--external-downloader-args", f"aria2c:-x {min(16, threads * 2)} -s {min(16, threads * 2)} -k 1M"]
+
+    if protocol in ("native_mp3", "mp3"):
+        kbps = int((fmt.get("mp3Bitrate") or 192000) / 1000)
+        q_map = {320: "0", 256: "1", 192: "2", 128: "5"}
+        cmd += [
+            "-f", "bestaudio/best",
+            "-x", "--audio-format", "mp3",
+            "--audio-quality", q_map.get(kbps, "2"),
+            "--embed-thumbnail", "--add-metadata",
+        ]
+    elif protocol == "native_audio":
+        cmd += ["-f", f"{fmt_id}/bestaudio[ext=m4a]/bestaudio" if fmt_id else "bestaudio[ext=m4a]/bestaudio"]
+    elif protocol == "hls":
+        # Direct HLS playlist URL with exact Referer/Origin headers -> native multi-fragment speed + FFmpeg remux!
+        cmd += ["--merge-output-format", "mp4", "--remux-video", "mp4"]
+    else:
+        if fmt_id and not str(fmt_id).startswith("fmt_"):
+            cmd += ["-f", f"{fmt_id}+bestaudio[ext=m4a]/{fmt_id}+bestaudio/{fmt_id}/best", "--merge-output-format", "mp4"]
+        elif height > 0:
+            cmd += ["-f", f"bestvideo[height<={height}]+bestaudio/best[height<={height}]/best", "--merge-output-format", "mp4"]
+        else:
+            cmd += ["-f", "bestvideo+bestaudio/best", "--merge-output-format", "mp4"]
+
+    cmd.append(url)
+
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+            start_new_session=True,
+        )
+        with PROCS_LOCK:
+            ACTIVE_PROCS[job_id] = proc
+
+        final_filepath = ""
+        last_error = ""
+        last_emit = 0.0
+        last_bytes = 0
+        last_total = 0
+
+        for raw_line in proc.stdout:
+            line = raw_line.strip()
+            if not line:
+                continue
+            if line.startswith("DLOADER_FILE:"):
+                final_filepath = line[len("DLOADER_FILE:"):].strip()
+                continue
+            if line.startswith("DLOADER_PROG:"):
+                parts = line[len("DLOADER_PROG:"):].split("|")
+                if len(parts) >= 9:
+                    st = parts[0]
+                    pct = parse_float(parts[1], 0.0)
+                    dl_b = parse_int(parts[2], 0)
+                    tot_b = parse_int(parts[3], 0) or parse_int(parts[4], 0)
+                    spd = parse_float(parts[5], 0.0)
+                    eta = parse_int(parts[6], 0)
+                    seg_done = parse_int(parts[7], 0)
+                    seg_tot = parse_int(parts[8], 0)
+                    last_bytes = max(last_bytes, dl_b)
+                    last_total = max(last_total, tot_b)
+
+                    now = time.monotonic()
+                    if st == "finished":
+                        send_message({
+                            "type": "DOWNLOAD_PROGRESS",
+                            "jobId": job_id,
+                            "status": "muxing",
+                            "progress": 96,
+                            "speedBps": 0,
+                            "downloadedBytes": last_bytes,
+                            "totalBytes": last_total,
+                            "segmentsDone": seg_done,
+                            "segmentsTotal": seg_tot,
+                        })
+                    elif now - last_emit >= 0.3:
+                        last_emit = now
+                        send_message({
+                            "type": "DOWNLOAD_PROGRESS",
+                            "jobId": job_id,
+                            "status": "downloading",
+                            "progress": min(95, int(round(pct))),
+                            "speedBps": int(spd),
+                            "eta": eta,
+                            "downloadedBytes": dl_b,
+                            "totalBytes": tot_b,
+                            "segmentsDone": seg_done,
+                            "segmentsTotal": seg_tot,
+                        })
+                continue
+
+            if "ERROR:" in line:
+                last_error = re.sub(r"^ERROR:\s*(\[[^\]]+\]\s*[^:]+:\s*)?", "", line)[:180]
+            elif "[Merger]" in line or "[ExtractAudio]" in line or "[VideoRemuxer]" in line:
+                send_message({
+                    "type": "DOWNLOAD_PROGRESS",
+                    "jobId": job_id,
+                    "status": "muxing",
+                    "progress": 97,
+                    "speedBps": 0,
+                })
+
+        rc = proc.wait()
+        with PROCS_LOCK:
+            was_removed = job_id not in ACTIVE_PROCS
+            ACTIVE_PROCS.pop(job_id, None)
+
+        if was_removed:
+            return
+
+        if rc == 0:
+            size = os.path.getsize(final_filepath) if (final_filepath and os.path.isfile(final_filepath)) else (last_total or last_bytes)
+            send_message({
+                "type": "DOWNLOAD_COMPLETE",
+                "jobId": job_id,
+                "filePath": final_filepath,
+                "filename": os.path.basename(final_filepath) if final_filepath else filename,
+                "sizeBytes": size,
+            })
+        else:
+            send_message({
+                "type": "DOWNLOAD_ERROR",
+                "jobId": job_id,
+                "error": last_error or f"yt-dlp exited with code {rc}",
+            })
+    except Exception as exc:
+        with PROCS_LOCK:
+            ACTIVE_PROCS.pop(job_id, None)
+        send_message({
+            "type": "DOWNLOAD_ERROR",
+            "jobId": job_id,
+            "error": str(exc)[:180],
+        })
+
+
+def handle_cancel(msg):
+    job_id = msg.get("jobId")
+    with PROCS_LOCK:
+        proc = ACTIVE_PROCS.pop(job_id, None)
+    if proc and proc.poll() is None:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        except Exception:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+
+
+def handle_open_path(msg):
+    file_path = msg.get("filePath") or ""
+    reveal = bool(msg.get("reveal"))
+    target = os.path.dirname(file_path) if (reveal and file_path) else (file_path or get_download_dir())
+    if not os.path.exists(target):
+        target = get_download_dir()
+    try:
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", "-R", file_path] if (reveal and os.path.exists(file_path)) else ["open", target])
+        elif sys.platform.startswith("win"):
+            if reveal and os.path.exists(file_path):
+                subprocess.Popen(["explorer", "/select,", os.path.normpath(file_path)])
+            else:
+                os.startfile(target)
+        else:
+            subprocess.Popen(["xdg-open", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass
+
+
+def main():
+    while True:
+        try:
+            msg = read_message()
+        except Exception:
+            break
+        if msg is None:
+            break
+
+        action = msg.get("action")
+        if action == "PING":
+            threading.Thread(target=handle_ping, args=(msg,), daemon=True).start()
+        elif action == "EXTRACT":
+            threading.Thread(target=handle_extract, args=(msg,), daemon=True).start()
+        elif action == "DOWNLOAD":
+            threading.Thread(target=handle_download, args=(msg,), daemon=True).start()
+        elif action == "CANCEL":
+            handle_cancel(msg)
+        elif action == "OPEN_PATH":
+            handle_open_path(msg)
+
+
+if __name__ == "__main__":
+    main()

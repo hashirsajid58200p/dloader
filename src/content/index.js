@@ -230,10 +230,22 @@ import {
     }
     const rect = activeVideo.getBoundingClientRect();
     activeHost.style.display = 'block';
-    const top = Math.max(10, rect.top + 12);
-    const right = Math.max(10, window.innerWidth - rect.right + 12);
+    // Keep cleanly inside the top-right corner of the video player (below YouTube's 56px sticky navbar)
+    const minTop = isYoutubeHost() ? 68 : 12;
+    const top = Math.max(minTop, rect.top + 12);
+    const right = Math.max(12, window.innerWidth - rect.right + 12);
     activeHost.style.top = `${top}px`;
     activeHost.style.right = `${right}px`;
+
+    // Clamp popover width & height so it never clips inside narrow streaming iframes
+    const pop = activeShadow?.getElementById('dl-popover');
+    if (pop) {
+      pop.style.width = `${Math.max(240, Math.min(316, window.innerWidth - right - 12))}px`;
+      const body = activeShadow.getElementById('dl-pop-body');
+      if (body) {
+        body.style.maxHeight = `${Math.max(140, Math.min(260, window.innerHeight - top - 165))}px`;
+      }
+    }
   }
 
   function setMascotCaption(text, accent = false) {

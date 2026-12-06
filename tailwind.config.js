@@ -5,8 +5,10 @@ module.exports = {
   darkMode: 'class',
   content: [
     './popup.html',
+    './manager.html',
     './src/**/*.js',
-    './popup.js'
+    './popup.js',
+    './manager.js'
   ],
   theme: {
     extend: {

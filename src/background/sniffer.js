@@ -4,6 +4,7 @@ import {
   DEFAULT_SETTINGS,
   createId,
   getHostname,
+  getRootDomain,
   guessExtFromContentType,
   isIgnoredMediaUrl,
   qualityRank,
@@ -13,6 +14,7 @@ import {
 import { parseDashManifest, parseHlsManifest } from './parsers.js';
 import { clearHeaderRules, registerHeaderRules } from './dnr.js';
 import { extractYoutubeVideoId, fetchFullYoutubeMedia, isYoutubeUrl } from './youtube.js';
+import { extractViaNative } from './native.js';
 
 // Bounded in-memory request header cache (short-lived within a single request lifecycle)
 const requestHeadersCache = new Map();
@@ -115,8 +117,16 @@ export async function clearTabMedia(tabId) {
 
 export async function updateTabBadge(tabId, count) {
   try {
+    // Don't overwrite an active global download progress badge
+    const res = await chrome.storage.session.get('dloader_queue');
+    const jobs = Array.isArray(res.dloader_queue) ? res.dloader_queue : [];
+    const hasActive = jobs.some((j) => j.status === 'downloading' || j.status === 'muxing');
+    if (hasActive) return;
+
     await chrome.action.setBadgeBackgroundColor({ tabId, color: '#E85D2A' });
-    await chrome.action.setBadgeTextColor({ tabId, color: '#FFFFFF' });
+    if (chrome.action.setBadgeTextColor) {
+      await chrome.action.setBadgeTextColor({ tabId, color: '#FFFFFF' });
+    }
     await chrome.action.setBadgeText({ tabId, text: count > 0 ? String(Math.min(count, 99)) : '' });
   } catch {
     // Tab may have closed
@@ -166,8 +176,104 @@ function normalizeDedupKey(url, protocol) {
   }
 }
 
+export function mergeMediaList(items, enriched) {
+  const incomingRoot = getRootDomain(enriched.host || getHostname(enriched.sourceUrl));
+  const incomingTitle = (enriched.title || '').trim().toLowerCase();
+
+  // If authoritative native/youtube card arrives, replace noisy fallback sniff entries
+  let workingItems = enriched.dedupKey.startsWith('youtube_') || enriched.dedupKey.startsWith('native_')
+    ? items.filter(
+      (x) => !x.dedupKey.startsWith('platform_youtube_sniff_') &&
+        (!x.dedupKey.startsWith('youtube_') || x.dedupKey === enriched.dedupKey)
+    )
+    : [...items];
+
+  // Group streams belonging to the same active video (same dedupKey, same CDN root domain, or same title)
+  const existingIdx = workingItems.findIndex((x) => {
+    if (x.dedupKey === enriched.dedupKey) return true;
+    const xRoot = getRootDomain(x.host || getHostname(x.sourceUrl));
+    if (incomingRoot && xRoot && incomingRoot === xRoot && incomingRoot !== 'youtube.com') return true;
+    const xTitle = (x.title || '').trim().toLowerCase();
+    if (incomingTitle && incomingTitle.length >= 6 && incomingTitle !== 'video' && xTitle === incomingTitle) {
+      return true;
+    }
+    return false;
+  });
+
+  function pruneAndSortFormats(list) {
+    const hasResolvedVideo = list.some((f) => f.hasVideo !== false && (f.height || 0) > 0);
+    const filtered = hasResolvedVideo
+      ? list.filter((f) => !(f.hasVideo !== false && !(f.height || 0) && /^(hls|hls stream|auto)$/i.test(f.label || '')))
+      : list;
+    return filtered.sort(
+      (a, b) => qualityRank(b.height, b.bandwidth, b.hasVideo !== false) - qualityRank(a.height, a.bandwidth, a.hasVideo !== false)
+    );
+  }
+
+  if (existingIdx !== -1) {
+    const prev = workingItems[existingIdx];
+    const mergedFormats = [...prev.formats];
+    for (const fmt of enriched.formats) {
+      const idx = mergedFormats.findIndex(
+        (f) => (f.url === fmt.url && f.protocol === fmt.protocol && f.ext === fmt.ext) ||
+          (f.label === fmt.label && f.ext === fmt.ext && f.hasVideo === fmt.hasVideo && f.protocol === fmt.protocol)
+      );
+      if (idx === -1) {
+        mergedFormats.push(fmt);
+      } else if (
+        (fmt.protocol === 'native' && mergedFormats[idx].protocol !== 'native') ||
+        (fmt.sizeBytes || 0) > (mergedFormats[idx].sizeBytes || 0) ||
+        (fmt.audioUrl && !mergedFormats[idx].audioUrl)
+      ) {
+        mergedFormats[idx] = { ...mergedFormats[idx], ...fmt };
+      }
+    }
+
+    const mergedSubs = [...(prev.subtitles || [])];
+    for (const s of enriched.subtitles || []) {
+      if (!mergedSubs.some((x) => x.url === s.url)) mergedSubs.push(s);
+    }
+
+    const sortedFormats = pruneAndSortFormats(mergedFormats);
+    const bestProtocol = sortedFormats.some((f) => f.protocol === 'native')
+      ? 'native'
+      : (sortedFormats.some((f) => f.protocol === 'hls') ? 'hls' : enriched.protocol || prev.protocol);
+
+    workingItems[existingIdx] = {
+      ...prev,
+      dedupKey: enriched.dedupKey.startsWith('native_') || enriched.dedupKey.startsWith('youtube_') ? enriched.dedupKey : prev.dedupKey,
+      sourceUrl: enriched.protocol === 'native' ? enriched.sourceUrl : (prev.sourceUrl || enriched.sourceUrl),
+      host: prev.host || enriched.host,
+      title: enriched.title && enriched.title !== 'Video' ? enriched.title : prev.title,
+      thumbnail: enriched.thumbnail || prev.thumbnail,
+      duration: enriched.duration || prev.duration,
+      protocol: bestProtocol,
+      isDrm: prev.isDrm || enriched.isDrm,
+      headers: { ...prev.headers, ...enriched.headers },
+      formats: sortedFormats,
+      subtitles: mergedSubs,
+      detectedAt: Date.now()
+    };
+  } else {
+    workingItems.unshift({
+      ...enriched,
+      formats: pruneAndSortFormats(enriched.formats)
+    });
+    if (workingItems.length > 10) workingItems.length = 10;
+  }
+
+  // Always keep the richest multi-quality card first (so floating mascot gets best formats)
+  workingItems.sort((a, b) => {
+    const aScore = a.formats.filter((f) => f.hasVideo !== false && (f.height || 0) > 0).length * 10000 + (a.formats[0]?.height || 0);
+    const bScore = b.formats.filter((f) => f.hasVideo !== false && (f.height || 0) > 0).length * 10000 + (b.formats[0]?.height || 0);
+    return bScore - aScore;
+  });
+
+  return workingItems;
+}
+
 /**
- * Merge or add a MediaItem into the tab's session store cleanly (deduplicating noise).
+ * Merge or add a MediaItem into the tab's session store cleanly (single-video deduplication).
  */
 export async function upsertTabMedia(tabId, incoming) {
   if (tabId == null || tabId < 0 || !incoming) return;
@@ -205,17 +311,20 @@ export async function upsertTabMedia(tabId, incoming) {
   if (isYoutubeUrl(currentTabUrl)) {
     const activeVid = extractYoutubeVideoId(currentTabUrl);
     if (!activeVid) return;
-    if (enriched.dedupKey.startsWith('youtube_') && enriched.dedupKey !== `youtube_${activeVid}`) {
+    if (
+      (enriched.dedupKey.startsWith('youtube_') && enriched.dedupKey !== `youtube_${activeVid}`) ||
+      (enriched.dedupKey.startsWith('native_') && !enriched.dedupKey.includes(activeVid))
+    ) {
       return;
     }
   }
 
-  // Ensure direct/split videos also expose an MP3 audio option if not already provided
-  if (!enriched.isDrm && !enriched.formats.some((f) => f.protocol === 'mp3')) {
+  // Ensure direct/split/HLS videos also expose an MP3 audio option if not already provided
+  if (!enriched.isDrm && !enriched.formats.some((f) => f.protocol === 'mp3' || f.protocol === 'native_mp3')) {
     const audioCandidate =
       enriched.formats.find((f) => f.hasVideo === false && f.protocol === 'direct') ||
       enriched.formats.find((f) => f.audioUrl && f.protocol === 'split') ||
-      enriched.formats.find((f) => f.protocol === 'direct' && f.url);
+      enriched.formats.find((f) => (f.protocol === 'direct' || f.protocol === 'hls') && f.url);
     const mp3Src = audioCandidate?.audioUrl || audioCandidate?.url;
     if (mp3Src) {
       enriched.formats.push({
@@ -237,57 +346,7 @@ export async function upsertTabMedia(tabId, incoming) {
     }
   }
 
-  // Sort formats highest quality first, audio-only last
-  enriched.formats.sort(
-    (a, b) => qualityRank(b.height, b.bandwidth, b.hasVideo !== false) - qualityRank(a.height, a.bandwidth, a.hasVideo !== false)
-  );
-
-  // If authoritative youtube_<id> arrives, remove fallback sniff entry for cleaner single card
-  let workingItems = enriched.dedupKey.startsWith('youtube_')
-    ? items.filter((x) => !x.dedupKey.startsWith('platform_youtube_sniff_') && (!x.dedupKey.startsWith('youtube_') || x.dedupKey === enriched.dedupKey))
-    : items;
-
-  // Merge by dedupKey or platform group key (e.g. youtube_<videoId>)
-  const existingIdx = workingItems.findIndex((x) => x.dedupKey === enriched.dedupKey);
-  if (existingIdx !== -1) {
-    const prev = workingItems[existingIdx];
-    const mergedFormats = [...prev.formats];
-    for (const fmt of enriched.formats) {
-      const idx = mergedFormats.findIndex(
-        (f) => f.url === fmt.url && f.protocol === fmt.protocol && f.ext === fmt.ext
-          || (f.label === fmt.label && f.ext === fmt.ext && f.hasVideo === fmt.hasVideo && f.protocol === fmt.protocol)
-      );
-      if (idx === -1) {
-        mergedFormats.push(fmt);
-      } else if ((fmt.sizeBytes || 0) > (mergedFormats[idx].sizeBytes || 0) || (fmt.audioUrl && !mergedFormats[idx].audioUrl)) {
-        mergedFormats[idx] = { ...mergedFormats[idx], ...fmt };
-      }
-    }
-    mergedFormats.sort(
-      (a, b) => qualityRank(b.height, b.bandwidth, b.hasVideo !== false) - qualityRank(a.height, a.bandwidth, a.hasVideo !== false)
-    );
-
-    const mergedSubs = [...(prev.subtitles || [])];
-    for (const s of enriched.subtitles || []) {
-      if (!mergedSubs.some((x) => x.url === s.url)) mergedSubs.push(s);
-    }
-
-    workingItems[existingIdx] = {
-      ...prev,
-      title: enriched.title && enriched.title !== 'Video' ? enriched.title : prev.title,
-      thumbnail: enriched.thumbnail || prev.thumbnail,
-      duration: enriched.duration || prev.duration,
-      isDrm: prev.isDrm || enriched.isDrm,
-      headers: { ...prev.headers, ...enriched.headers },
-      formats: mergedFormats,
-      subtitles: mergedSubs,
-      detectedAt: Date.now()
-    };
-  } else {
-    workingItems.unshift(enriched);
-    if (workingItems.length > 12) workingItems.length = 12;
-  }
-
+  const workingItems = mergeMediaList(items, enriched);
   await setTabMedia(tabId, workingItems);
 }
 
@@ -603,12 +662,15 @@ export function initSniffer() {
         await chrome.storage.session.remove([`split_yt_${tabId}`, `split_meta_${tabId}`]);
         await setTabMeta(tabId, { pageUrl: changeInfo.url });
 
-        // Immediately trigger multi-client Innertube extraction when a YouTube video opens
+        // Prefer Native Companion (yt-dlp) for YouTube -> zero 403s & full 4K/MP3!
         const ytVid = extractYoutubeVideoId(changeInfo.url);
         if (ytVid) {
-          fetchFullYoutubeMedia(ytVid).then((media) => {
-            if (media) upsertTabMedia(tabId, media);
-          }).catch(() => {});
+          extractViaNative(changeInfo.url)
+            .then((nativeMedia) => nativeMedia || fetchFullYoutubeMedia(ytVid))
+            .then((media) => {
+              if (media) upsertTabMedia(tabId, media);
+            })
+            .catch(() => {});
         }
       }
     }

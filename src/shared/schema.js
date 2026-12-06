@@ -3,7 +3,7 @@
 export const DEFAULT_SETTINGS = {
   themeMode: 'dark',
   inlineButton: true,
-  threads: 4,
+  threads: 8,
   minSizeBytes: 512 * 1024 // 512 KB default to skip tiny ads & previews
 };
 
@@ -78,12 +78,35 @@ export function resolutionToLabel(height, width) {
   return 'Auto';
 }
 
+export function formatEta(secs) {
+  if (!secs || !Number.isFinite(secs) || secs <= 0) return '';
+  const total = Math.floor(secs);
+  if (total < 60) return `${total}s`;
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  if (m < 60) return `${m}m ${s}s`;
+  const h = Math.floor(m / 60);
+  return `${h}h ${m % 60}m`;
+}
+
 export function getHostname(url) {
   try {
     return new URL(url).hostname.replace(/^www\./, '');
   } catch {
     return '';
   }
+}
+
+export function getRootDomain(hostname) {
+  const clean = (hostname || '').toLowerCase().replace(/^www\./, '');
+  const parts = clean.split('.').filter(Boolean);
+  if (parts.length <= 2) return clean;
+  // Handle common 2-level TLDs (co.uk, com.br, etc.)
+  const lastTwo = parts.slice(-2).join('.');
+  if (/^(co|com|org|net)\.[a-z]{2}$/.test(lastTwo) && parts.length >= 3) {
+    return parts.slice(-3).join('.');
+  }
+  return lastTwo;
 }
 
 export function stripByteRangeParams(rawUrl) {

@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Dloader — Video Downloader",
   "short_name": "Dloader",
-  "version": "2.1.0",
+  "version": "3.0.0",
   "description": "Detect and download videos in SD to 4K UHD and MP3 across streaming sites and social platforms.",
   "permissions": [
     "storage",
@@ -12,7 +12,9 @@
     "declarativeNetRequest",
     "declarativeNetRequestWithHostAccess",
     "offscreen",
-    "scripting"
+    "scripting",
+    "nativeMessaging",
+    "notifications"
   ],
   "host_permissions": [
     "<all_urls>"

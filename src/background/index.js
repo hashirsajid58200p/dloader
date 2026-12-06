@@ -1,8 +1,9 @@
-// Dloader — MV3 Background Entry Point (Chrome Service Worker + Firefox Event Page)
+// Dloader v3.0 — Background Coordinator (Native Companion + Persistent Browser Fallback + Live Badge + Notifications)
 
 import {
   DEFAULT_SETTINGS,
   createId,
+  formatBytes,
   sanitizeFilename
 } from '../shared/schema.js';
 import { clearAllSessionRules, clearHeaderRules, registerHeaderRules } from './dnr.js';
@@ -16,24 +17,24 @@ import {
 } from './sniffer.js';
 import { extractYoutubeVideoId, fetchFullYoutubeMedia } from './youtube.js';
 import {
-  cancelProcessorJob,
-  pauseProcessorJob,
-  resumeProcessorJob,
-  revokeProcessorBlob,
-  runProcessorJob
-} from '../engine/processor.js';
+  cancelNativeDownload,
+  extractViaNative,
+  openNativePath,
+  pingNativeHost,
+  startNativeDownload
+} from './native.js';
 
-// Compile-time target flag set by scripts/build.mjs (tree-shakes Mediabunny out of Chrome SW)
 const IS_FIREFOX = typeof __IS_FIREFOX__ !== 'undefined' ? __IS_FIREFOX__ : (typeof chrome.offscreen === 'undefined');
 
 const QUEUE_KEY = 'dloader_queue';
 const HISTORY_KEY = 'dloader_history';
 const SETTINGS_KEY = 'dloader_settings';
 const OFFSCREEN_URL = 'offscreen.html';
+const MANAGER_URL = 'manager.html';
 
 let offscreenCreating = null;
+const notificationPaths = new Map(); // notificationId -> { filePath, downloadId }
 
-// Initialize network sniffer listeners synchronously on startup
 initSniffer();
 
 chrome.runtime.onInstalled.addListener(async () => {
@@ -42,9 +43,13 @@ chrome.runtime.onInstalled.addListener(async () => {
     await chrome.storage.local.set({ [SETTINGS_KEY]: DEFAULT_SETTINGS });
   }
   await clearAllSessionRules();
+  pingNativeHost(true).catch(() => {});
 });
 
-// ----- Queue & History persistence -----
+// Probe Native Companion on startup
+pingNativeHost(false).catch(() => {});
+
+// ----- Queue, History & Live Toolbar Progress Badge -----
 
 async function getQueue() {
   const res = await chrome.storage.session.get(QUEUE_KEY);
@@ -53,6 +58,7 @@ async function getQueue() {
 
 async function saveQueue(queue) {
   await chrome.storage.session.set({ [QUEUE_KEY]: queue });
+  await syncGlobalDownloadBadge(queue);
 }
 
 async function updateJob(jobId, patch) {
@@ -62,6 +68,69 @@ async function updateJob(jobId, patch) {
   queue[idx] = { ...queue[idx], ...patch, updatedAt: Date.now() };
   await saveQueue(queue);
   return queue[idx];
+}
+
+async function syncGlobalDownloadBadge(queue) {
+  try {
+    const active = queue.filter((j) => j.status === 'downloading' || j.status === 'muxing');
+    if (active.length > 0) {
+      const avg = Math.round(active.reduce((sum, j) => sum + (j.progress || 0), 0) / active.length);
+      await chrome.action.setBadgeBackgroundColor({ color: '#E85D2A' });
+      if (chrome.action.setBadgeTextColor) {
+        await chrome.action.setBadgeTextColor({ color: '#FFFFFF' });
+      }
+      await chrome.action.setBadgeText({ text: `${Math.min(99, Math.max(1, avg))}%` });
+    } else {
+      await chrome.action.setBadgeText({ text: '' });
+    }
+  } catch {
+    // ignore
+  }
+}
+
+async function flashBadge(text, color) {
+  try {
+    await chrome.action.setBadgeBackgroundColor({ color });
+    if (chrome.action.setBadgeTextColor) {
+      await chrome.action.setBadgeTextColor({ color: '#FFFFFF' });
+    }
+    await chrome.action.setBadgeText({ text });
+    setTimeout(async () => {
+      const q = await getQueue();
+      await syncGlobalDownloadBadge(q);
+    }, 4500);
+  } catch {
+    // ignore
+  }
+}
+
+function sendNotification(title, message, meta = null) {
+  if (!chrome.notifications?.create) return;
+  const id = createId('notif');
+  if (meta) notificationPaths.set(id, meta);
+  try {
+    chrome.notifications.create(id, {
+      type: 'basic',
+      iconUrl: chrome.runtime.getURL('icons/icon128.png'),
+      title,
+      message
+    });
+  } catch {
+    // ignore
+  }
+}
+
+if (chrome.notifications?.onClicked) {
+  chrome.notifications.onClicked.addListener((notifId) => {
+    const meta = notificationPaths.get(notifId);
+    notificationPaths.delete(notifId);
+    if (!meta) return;
+    if (meta.filePath) {
+      openNativePath(meta.filePath, true);
+    } else if (meta.downloadId) {
+      chrome.downloads.show(meta.downloadId);
+    }
+  });
 }
 
 async function getHistory() {
@@ -74,6 +143,7 @@ async function addHistoryEntry(entry) {
   history.unshift({
     id: entry.id || createId('hist'),
     downloadId: entry.downloadId || null,
+    filePath: entry.filePath || '',
     filename: entry.filename,
     title: entry.title,
     quality: entry.quality || '',
@@ -81,13 +151,14 @@ async function addHistoryEntry(entry) {
     sizeBytes: entry.sizeBytes || 0,
     host: entry.host || '',
     sourceUrl: entry.sourceUrl || '',
+    engine: entry.engine || 'browser',
     completedAt: Date.now()
   });
-  if (history.length > 60) history.length = 60;
+  if (history.length > 80) history.length = 80;
   await chrome.storage.local.set({ [HISTORY_KEY]: history });
 }
 
-// ----- Chrome Offscreen document lifecycle -----
+// ----- Chrome Offscreen & Firefox Persistent Manager Tab -----
 
 async function ensureOffscreenDocument() {
   if (IS_FIREFOX || !chrome.offscreen) return;
@@ -105,14 +176,26 @@ async function ensureOffscreenDocument() {
   offscreenCreating = chrome.offscreen.createDocument({
     url: OFFSCREEN_URL,
     reasons: ['BLOBS', 'DOM_PARSER'],
-    justification: 'Download and remux HLS/DASH and split video+audio streams into MP4.'
+    justification: 'Download and remux HLS/DASH and split video+audio streams.'
   });
-
   try {
     await offscreenCreating;
   } finally {
     offscreenCreating = null;
   }
+}
+
+async function ensureManagerTab(focus = false) {
+  const targetUrl = chrome.runtime.getURL(MANAGER_URL);
+  const existing = await chrome.tabs.query({ url: targetUrl });
+  if (existing.length > 0) {
+    if (focus) await chrome.tabs.update(existing[0].id, { active: true });
+    return existing[0];
+  }
+  const tab = await chrome.tabs.create({ url: targetUrl, active: focus });
+  // Give manager page a moment to mount its message listener
+  await new Promise((r) => setTimeout(r, 450));
+  return tab;
 }
 
 async function saveProcessedBlob(jobId, { blobUrl, filename, sizeBytes }) {
@@ -134,20 +217,33 @@ async function saveProcessedBlob(jobId, { blobUrl, filename, sizeBytes }) {
   } catch (err) {
     await updateJob(jobId, {
       status: 'error',
-      error: err?.message || 'Failed to save merged file'
+      error: err?.message || 'Failed to save file'
     });
     await clearHeaderRules(jobId);
     return { ok: false, error: err?.message };
   }
 }
 
-// ----- Download orchestration -----
+// ----- Unified Download Dispatcher (Native Companion -> Persistent Browser Fallback) -----
 
 async function startDownloadJob({ media, format }) {
   const settings = await getSettings();
+  const nativeStatus = await pingNativeHost(false);
   const jobId = createId('job');
   const filename = sanitizeFilename(media.title, format.label, format.ext || 'mp4');
-  const isDirect = format.protocol === 'direct' && !format.audioUrl;
+
+  const isNativeFormat =
+    format.protocol === 'native' ||
+    format.protocol === 'native_mp3' ||
+    format.protocol === 'native_audio';
+
+  const shouldUseNative =
+    nativeStatus.connected &&
+    (isNativeFormat ||
+      format.protocol === 'hls' ||
+      format.protocol === 'split' ||
+      format.protocol === 'mp3' ||
+      media.host === 'youtube.com');
 
   const job = {
     id: jobId,
@@ -156,16 +252,19 @@ async function startDownloadJob({ media, format }) {
     quality: format.label || '',
     ext: format.ext || 'mp4',
     host: media.host || '',
-    sourceUrl: format.url,
+    sourceUrl: format.url || media.sourceUrl,
     protocol: format.protocol || 'direct',
+    engine: shouldUseNative ? 'native' : 'browser',
     status: 'downloading',
     progress: 0,
     speedBps: 0,
+    eta: 0,
     downloadedBytes: 0,
     totalBytes: format.sizeBytes || 0,
     segmentsDone: 0,
     segmentsTotal: 0,
     downloadId: null,
+    filePath: '',
     error: '',
     headers: media.headers || {},
     format,
@@ -175,12 +274,73 @@ async function startDownloadJob({ media, format }) {
 
   const queue = await getQueue();
   queue.unshift(job);
-  if (queue.length > 25) queue.length = 25;
+  if (queue.length > 30) queue.length = 30;
   await saveQueue(queue);
 
+  // Path 1: Native Companion (yt-dlp + ffmpeg + optional aria2c) -> Full speed, zero 403, zero drop!
+  if (shouldUseNative) {
+    const targetUrl = isNativeFormat ? (media.sourceUrl || format.url) : format.url;
+    const started = await startNativeDownload(
+      {
+        jobId,
+        url: targetUrl,
+        filename,
+        format,
+        headers: media.headers || {},
+        threads: settings.threads || 8
+      },
+      {
+        onProgress(p) {
+          updateJob(jobId, {
+            status: p.status || 'downloading',
+            progress: p.progress ?? 0,
+            speedBps: p.speedBps ?? 0,
+            eta: p.eta ?? 0,
+            downloadedBytes: p.downloadedBytes ?? 0,
+            totalBytes: p.totalBytes ?? 0,
+            segmentsDone: p.segmentsDone ?? 0,
+            segmentsTotal: p.segmentsTotal ?? 0
+          }).catch(() => {});
+        },
+        async onComplete(info) {
+          const done = await updateJob(jobId, {
+            status: 'completed',
+            progress: 100,
+            speedBps: 0,
+            eta: 0,
+            filename: info.filename || filename,
+            filePath: info.filePath || '',
+            totalBytes: info.sizeBytes || job.totalBytes
+          });
+          if (done) {
+            await addHistoryEntry(done);
+            flashBadge('✓', '#16A34A');
+            const sz = formatBytes(done.totalBytes);
+            sendNotification('Download complete', `${done.filename}${sz ? ` (${sz})` : ''}`, { filePath: done.filePath });
+          }
+        },
+        async onError(error) {
+          await updateJob(jobId, { status: 'error', speedBps: 0, error });
+          flashBadge('!', '#DC2626');
+          sendNotification('Download failed', `${filename}: ${error}`);
+        }
+      }
+    );
+    if (started) return { success: true, jobId, engine: 'native' };
+  }
+
+  // If format strictly required native companion and companion is offline, give clear actionable error
+  if (isNativeFormat && !nativeStatus.connected) {
+    const errMsg = 'Install Dloader Companion for YouTube HD/4K';
+    await updateJob(jobId, { status: 'error', error: errMsg });
+    return { success: false, error: errMsg };
+  }
+
+  // Path 2: Browser Fallback Mode
   const targetUrls = [format.url, format.audioUrl, media.sourceUrl].filter(Boolean);
   await registerHeaderRules(jobId, targetUrls, media.headers || {});
 
+  const isDirect = format.protocol === 'direct' && !format.audioUrl;
   if (isDirect) {
     try {
       const downloadId = await chrome.downloads.download({
@@ -192,35 +352,34 @@ async function startDownloadJob({ media, format }) {
       await updateJob(jobId, { downloadId, status: 'downloading' });
     } catch (err) {
       await clearHeaderRules(jobId);
-      await updateJob(jobId, {
-        status: 'error',
-        error: err?.message || 'Download failed to start'
-      });
+      await updateJob(jobId, { status: 'error', error: err?.message || 'Download failed to start' });
     }
-    return { success: true, jobId };
+    return { success: true, jobId, engine: 'browser' };
   }
 
-  // Firefox MV3 Event Page runs processor directly in-process (no chrome.offscreen API)
+  // Browser-mode HLS / Split / MP3:
+  // On Firefox, run inside persistent manager.html tab so Firefox's 30s Event Page kill timer NEVER drops it!
   if (IS_FIREFOX) {
-    runProcessorJob(
-      { jobId, filename, format, threads: settings.threads || 4 },
-      {
-        onProgress(id, data) {
-          updateJob(id, data).catch(() => {});
-        },
-        async onReadyForSave(id, payload) {
-          await saveProcessedBlob(id, payload);
-        },
-        async onError(id, error) {
-          await updateJob(id, { status: 'error', speedBps: 0, error });
-          await clearHeaderRules(id);
-        }
-      }
-    );
-    return { success: true, jobId };
+    try {
+      await ensureManagerTab(false);
+      await chrome.runtime.sendMessage({
+        target: 'manager_worker',
+        action: 'START_WORKER_DOWNLOAD',
+        jobId,
+        filename,
+        format,
+        headers: media.headers || {},
+        threads: settings.threads || 8
+      });
+      return { success: true, jobId, engine: 'browser' };
+    } catch (err) {
+      await clearHeaderRules(jobId);
+      await updateJob(jobId, { status: 'error', error: err?.message || 'Worker start failed' });
+      return { success: false, error: err?.message };
+    }
   }
 
-  // Chrome MV3 delegates HLS / DASH / Split video+audio to Offscreen Document
+  // On Chrome, delegate to Offscreen Document
   try {
     await ensureOffscreenDocument();
     await chrome.runtime.sendMessage({
@@ -230,16 +389,13 @@ async function startDownloadJob({ media, format }) {
       filename,
       format,
       headers: media.headers || {},
-      threads: settings.threads || 4
+      threads: settings.threads || 8
     });
-    return { success: true, jobId };
+    return { success: true, jobId, engine: 'browser' };
   } catch (err) {
     await clearHeaderRules(jobId);
-    await updateJob(jobId, {
-      status: 'error',
-      error: err?.message || 'Offscreen processor failed'
-    });
-    return { success: false, error: err?.message || 'Offscreen failed' };
+    await updateJob(jobId, { status: 'error', error: err?.message || 'Offscreen processor failed' });
+    return { success: false, error: err?.message };
   }
 }
 
@@ -255,16 +411,12 @@ async function startSubtitleDownload(title, sub) {
   return { success: true, downloadId };
 }
 
-function revokeBlob(jobId) {
-  if (IS_FIREFOX) {
-    revokeProcessorBlob(jobId);
-  } else {
-    chrome.runtime.sendMessage({
-      target: 'offscreen',
-      action: 'REVOKE_BLOB_URL',
-      jobId
-    }).catch(() => {});
-  }
+function revokeWorkerBlob(jobId) {
+  chrome.runtime.sendMessage({
+    target: IS_FIREFOX ? 'manager_worker' : 'offscreen',
+    action: 'REVOKE_BLOB_URL',
+    jobId
+  }).catch(() => {});
 }
 
 chrome.downloads.onChanged.addListener(async (delta) => {
@@ -284,16 +436,18 @@ chrome.downloads.onChanged.addListener(async (delta) => {
     await clearHeaderRules(job.id);
     if (completed) {
       await addHistoryEntry(completed);
+      flashBadge('✓', '#16A34A');
+      const sz = formatBytes(sizeBytes);
+      sendNotification('Download complete', `${completed.filename}${sz ? ` (${sz})` : ''}`, { downloadId: delta.id });
     }
-    revokeBlob(job.id);
+    revokeWorkerBlob(job.id);
   } else if (delta.state?.current === 'interrupted') {
-    await updateJob(job.id, {
-      status: 'error',
-      speedBps: 0,
-      error: delta.error?.current || 'Download interrupted'
-    });
+    const err = delta.error?.current || 'Download interrupted';
+    await updateJob(job.id, { status: 'error', speedBps: 0, error: err });
     await clearHeaderRules(job.id);
-    revokeBlob(job.id);
+    flashBadge('!', '#DC2626');
+    sendNotification('Download failed', `${job.filename}: ${err}`);
+    revokeWorkerBlob(job.id);
   }
 });
 
@@ -307,8 +461,23 @@ chrome.commands.onCommand.addListener(async (command) => {
   await startDownloadJob({ media: first, format: first.formats[0] });
 });
 
+async function extractYoutubeBestForTab(tabId, url, videoId, pageResponse = null, playerJsUrl = '') {
+  const nativeMedia = await extractViaNative(url || `https://www.youtube.com/watch?v=${videoId}`);
+  if (nativeMedia) {
+    await upsertTabMedia(tabId, { ...nativeMedia, host: 'youtube.com' });
+    return nativeMedia;
+  }
+  const fallback = await fetchFullYoutubeMedia(videoId, pageResponse, playerJsUrl);
+  if (fallback) {
+    await upsertTabMedia(tabId, fallback);
+  }
+  return fallback;
+}
+
+// ----- Runtime Message Router -----
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (!msg || msg.target === 'offscreen') return false;
+  if (!msg || msg.target === 'offscreen' || msg.target === 'manager_worker') return false;
 
   (async () => {
     switch (msg.action) {
@@ -337,10 +506,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       case 'REPORT_YOUTUBE_RAW': {
         if (sender.tab?.id != null && msg.videoId) {
-          const media = await fetchFullYoutubeMedia(msg.videoId, msg.playerResponse, msg.playerJsUrl || '');
-          if (media) {
-            await upsertTabMedia(sender.tab.id, media);
-          }
+          await extractYoutubeBestForTab(
+            sender.tab.id,
+            sender.tab.url,
+            msg.videoId,
+            msg.playerResponse,
+            msg.playerJsUrl || ''
+          );
         }
         sendResponse({ ok: true });
         return;
@@ -350,9 +522,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (sender.tab?.id != null) {
           await clearTabMedia(sender.tab.id);
           await chrome.storage.session.remove([`split_yt_${sender.tab.id}`, `split_meta_${sender.tab.id}`]);
-          if (msg.url) {
-            await setTabMeta(sender.tab.id, { pageUrl: msg.url });
-          }
+          if (msg.url) await setTabMeta(sender.tab.id, { pageUrl: msg.url });
         }
         sendResponse({ ok: true });
         return;
@@ -365,14 +535,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           return;
         }
         let media = await getTabMedia(tabId);
-        // On YouTube watch/shorts, if media hasn't populated HD formats yet, fetch via Innertube on demand
         const ytVid = extractYoutubeVideoId(sender.tab?.url || '');
-        if (ytVid && (media.length === 0 || (media[0]?.formats || []).filter((f) => f.hasVideo !== false).length <= 1)) {
-          const ytMedia = await fetchFullYoutubeMedia(ytVid);
-          if (ytMedia) {
-            await upsertTabMedia(tabId, ytMedia);
-            media = await getTabMedia(tabId);
-          }
+        const needsYt = ytVid && (
+          media.length === 0 ||
+          (media[0]?.formats || []).filter((f) => f.hasVideo !== false).length <= 1
+        );
+        if (needsYt) {
+          await extractYoutubeBestForTab(tabId, sender.tab?.url, ytVid);
+          media = await getTabMedia(tabId);
         }
         const queue = await getQueue();
         const activeJobs = queue.filter((j) => j.status === 'downloading' || j.status === 'muxing' || j.status === 'paused');
@@ -382,13 +552,26 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       case 'GET_TAB_STATE': {
         const tabId = msg.tabId;
-        const [media, queue, history, settings] = await Promise.all([
+        const [media, queue, history, settings, nativeStatus] = await Promise.all([
           getTabMedia(tabId),
           getQueue(),
           getHistory(),
-          getSettings()
+          getSettings(),
+          pingNativeHost(false)
         ]);
-        sendResponse({ media, queue, history, settings });
+        sendResponse({ media, queue, history, settings, nativeStatus });
+        return;
+      }
+
+      case 'PING_NATIVE': {
+        const nativeStatus = await pingNativeHost(true);
+        sendResponse({ ok: true, nativeStatus });
+        return;
+      }
+
+      case 'OPEN_MANAGER': {
+        await ensureManagerTab(true);
+        sendResponse({ ok: true });
         return;
       }
 
@@ -399,8 +582,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             const tab = await chrome.tabs.get(tabId);
             const ytVid = extractYoutubeVideoId(tab?.url || '');
             if (ytVid) {
-              const ytMedia = await fetchFullYoutubeMedia(ytVid);
-              if (ytMedia) await upsertTabMedia(tabId, ytMedia);
+              await extractYoutubeBestForTab(tabId, tab.url, ytVid);
             }
           } catch {
             // ignore
@@ -408,7 +590,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           try {
             await chrome.tabs.sendMessage(tabId, { action: 'COLLECT_PAGE_MEDIA' });
           } catch {
-            // Content script not present on privileged pages
+            // ignore on privileged tabs
           }
           const media = await getTabMedia(tabId);
           sendResponse({ ok: true, media });
@@ -446,13 +628,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case 'PAUSE_JOB': {
         const queue = await getQueue();
         const job = queue.find((j) => j.id === msg.jobId);
-        if (job) {
+        if (job && job.engine !== 'native') {
           if (job.protocol === 'direct' && job.downloadId) {
             await chrome.downloads.pause(job.downloadId).catch(() => {});
-          } else if (IS_FIREFOX) {
-            pauseProcessorJob(job.id);
           } else {
-            chrome.runtime.sendMessage({ target: 'offscreen', action: 'PAUSE_OFFSCREEN_JOB', jobId: job.id }).catch(() => {});
+            chrome.runtime.sendMessage({
+              target: IS_FIREFOX ? 'manager_worker' : 'offscreen',
+              action: 'PAUSE_OFFSCREEN_JOB',
+              jobId: job.id
+            }).catch(() => {});
           }
           await updateJob(job.id, { status: 'paused', speedBps: 0 });
         }
@@ -463,13 +647,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case 'RESUME_JOB': {
         const queue = await getQueue();
         const job = queue.find((j) => j.id === msg.jobId);
-        if (job) {
+        if (job && job.engine !== 'native') {
           if (job.protocol === 'direct' && job.downloadId) {
             await chrome.downloads.resume(job.downloadId).catch(() => {});
-          } else if (IS_FIREFOX) {
-            resumeProcessorJob(job.id);
           } else {
-            chrome.runtime.sendMessage({ target: 'offscreen', action: 'RESUME_OFFSCREEN_JOB', jobId: job.id }).catch(() => {});
+            chrome.runtime.sendMessage({
+              target: IS_FIREFOX ? 'manager_worker' : 'offscreen',
+              action: 'RESUME_OFFSCREEN_JOB',
+              jobId: job.id
+            }).catch(() => {});
           }
           await updateJob(job.id, { status: 'downloading' });
         }
@@ -481,15 +667,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const queue = await getQueue();
         const job = queue.find((j) => j.id === msg.jobId);
         if (job) {
-          if (job.downloadId) {
-            await chrome.downloads.cancel(job.downloadId).catch(() => {});
-          }
-          if (IS_FIREFOX) {
-            cancelProcessorJob(job.id);
+          if (job.engine === 'native') {
+            cancelNativeDownload(job.id);
           } else {
-            chrome.runtime.sendMessage({ target: 'offscreen', action: 'CANCEL_OFFSCREEN_JOB', jobId: job.id }).catch(() => {});
+            if (job.downloadId) await chrome.downloads.cancel(job.downloadId).catch(() => {});
+            chrome.runtime.sendMessage({
+              target: IS_FIREFOX ? 'manager_worker' : 'offscreen',
+              action: 'CANCEL_OFFSCREEN_JOB',
+              jobId: job.id
+            }).catch(() => {});
+            await clearHeaderRules(job.id);
           }
-          await clearHeaderRules(job.id);
           await saveQueue(queue.filter((j) => j.id !== job.id));
         }
         sendResponse({ ok: true });
@@ -523,7 +711,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       case 'OPEN_DOWNLOAD': {
-        if (msg.downloadId) {
+        if (msg.filePath) {
+          openNativePath(msg.filePath, false);
+        } else if (msg.downloadId) {
           await chrome.downloads.open(msg.downloadId).catch(() => {});
         }
         sendResponse({ ok: true });
@@ -531,7 +721,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       case 'SHOW_DOWNLOAD': {
-        if (msg.downloadId) {
+        if (msg.filePath) {
+          openNativePath(msg.filePath, true);
+        } else if (msg.downloadId) {
           chrome.downloads.show(msg.downloadId);
         }
         sendResponse({ ok: true });
@@ -577,6 +769,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           error: msg.error || 'Download failed'
         });
         await clearHeaderRules(msg.jobId);
+        flashBadge('!', '#DC2626');
+        sendNotification('Download failed', msg.error || 'Stream download error');
         sendResponse({ ok: true });
         return;
       }

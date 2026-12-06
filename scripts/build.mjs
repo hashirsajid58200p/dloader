@@ -10,7 +10,8 @@ const baseManifest = JSON.parse(fs.readFileSync('manifest.json', 'utf8'));
 const commonEntries = [
   { in: 'src/content/index.js', out: 'content.js' },
   { in: 'src/content/page-hook.js', out: 'page-hook.js' },
-  { in: 'src/popup/index.js', out: 'popup.js' }
+  { in: 'src/popup/index.js', out: 'popup.js' },
+  { in: 'src/manager/index.js', out: 'manager.js' }
 ];
 
 async function bundleFile(entryPoint, outfile, define = {}) {
@@ -70,7 +71,6 @@ function buildFirefoxManifest(chromeManifest) {
 }
 
 async function build() {
-  // 1. Build Chrome MV3 root files (Service Worker stays slim; Offscreen carries Mediabunny)
   for (const e of commonEntries) {
     await bundleFile(e.in, e.out);
   }
@@ -82,7 +82,7 @@ async function build() {
     fs.copyFileSync(workerSrc, path.resolve('mediabunny.worker.js'));
   }
 
-  // 2. Build & export Firefox MV3 package directly to ~/Videos/dloader-<version>-firefox.zip
+  // Build & export Firefox MV3 package directly to ~/Videos/dloader-<version>-firefox.zip
   const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dloader-firefox-'));
   try {
     await bundleFile('src/background/index.js', path.join(stageDir, 'background.js'), {
@@ -94,6 +94,8 @@ async function build() {
       'page-hook.js',
       'popup.html',
       'popup.js',
+      'manager.html',
+      'manager.js',
       'styles.css',
       'mediabunny.worker.js'
     ];

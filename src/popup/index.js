@@ -4,6 +4,7 @@ import {
   DEFAULT_SETTINGS,
   formatBytes,
   formatDuration,
+  formatEta,
   formatSpeed
 } from '../shared/schema.js';
 
@@ -14,9 +15,11 @@ let state = {
   media: [],
   queue: [],
   history: [],
-  settings: { ...DEFAULT_SETTINGS }
+  settings: { ...DEFAULT_SETTINGS },
+  nativeStatus: { connected: false }
 };
 const expandedMediaIds = new Set();
+const collapsedCards = new Set();
 const mediaActiveTab = new Map(); // media.id -> 'video' | 'audio' | 'subs'
 
 // DOM elements
@@ -39,6 +42,7 @@ const els = {
   videosList: document.getElementById('videos-list'),
   queueToolbar: document.getElementById('queue-toolbar'),
   queueSummary: document.getElementById('queue-summary'),
+  openManagerBtn: document.getElementById('open-manager-btn'),
   clearCompletedBtn: document.getElementById('clear-completed-btn'),
   queueList: document.getElementById('queue-list'),
   historyToolbar: document.getElementById('history-toolbar'),
@@ -48,6 +52,8 @@ const els = {
 
   settingTheme: document.getElementById('setting-theme'),
   settingInline: document.getElementById('setting-inline'),
+  settingEngineStatus: document.getElementById('setting-engine-status'),
+  settingEngineCheck: document.getElementById('setting-engine-check'),
   settingMinSize: document.getElementById('setting-min-size'),
   settingShortcuts: document.getElementById('setting-shortcuts'),
   settingClearHistory: document.getElementById('setting-clear-history')
@@ -120,6 +126,7 @@ function switchView(view) {
 
 function buildProtocolTag(protocol) {
   const map = {
+    native: 'HD',
     hls: 'HLS',
     dash: 'DASH',
     split: 'HD',
@@ -160,13 +167,23 @@ function renderVideos() {
     return;
   }
 
-  for (const media of state.media) {
+  for (let idx = 0; idx < state.media.length; idx++) {
+    const media = state.media[idx];
     const card = document.createElement('article');
     card.className = 'bg-surface border border-line rounded-lg overflow-hidden shrink-0';
 
-    // Top media header row
+    // Auto-expand the primary card; secondary cards collapse cleanly until clicked
+    const defaultCollapsed = state.media.length > 1 && idx > 0;
+    const isCardCollapsed = collapsedCards.has(media.id) ? !defaultCollapsed : defaultCollapsed;
+
+    // Top media header row (clickable to expand/collapse quality list)
     const head = document.createElement('div');
-    head.className = 'p-3 flex items-center gap-3';
+    head.className = 'p-3 flex items-center gap-3 cursor-pointer hover:bg-raised/60 transition-colors';
+    head.addEventListener('click', () => {
+      if (collapsedCards.has(media.id)) collapsedCards.delete(media.id);
+      else collapsedCards.add(media.id);
+      renderVideos();
+    });
 
     // Thumbnail box
     const thumbWrap = document.createElement('div');
@@ -219,8 +236,19 @@ function renderVideos() {
 
     metaRow.append(protoTag, hostEl);
     info.append(titleEl, metaRow);
-    head.append(thumbWrap, info);
+
+    const chev = document.createElement('span');
+    chev.className = isCardCollapsed
+      ? 'icon-[lucide--chevron-down] w-4 h-4 text-ink-muted shrink-0'
+      : 'icon-[lucide--chevron-up] w-4 h-4 text-ink-muted shrink-0';
+
+    head.append(thumbWrap, info, chev);
     card.appendChild(head);
+
+    if (isCardCollapsed) {
+      container.appendChild(card);
+      continue;
+    }
 
     // DRM blocked state with our worried mascot
     if (media.isDrm && (!media.formats || media.formats.length === 0)) {
@@ -463,7 +491,8 @@ function renderQueue() {
   els.queueBadge.classList.toggle('hidden', activeCount === 0);
 
   if (jobs.length === 0) {
-    els.queueToolbar.classList.add('hidden');
+    els.queueSummary.textContent = '0 active';
+    els.clearCompletedBtn.classList.add('hidden');
     const empty = document.createElement('div');
     empty.className = 'flex-1 flex flex-col items-center justify-center text-center px-6 py-8 gap-3';
 
@@ -481,7 +510,7 @@ function renderQueue() {
     return;
   }
 
-  els.queueToolbar.classList.remove('hidden');
+  els.clearCompletedBtn.classList.toggle('hidden', !jobs.some((j) => j.status === 'completed' || j.status === 'error'));
   els.queueSummary.textContent = `${activeCount} active · ${jobs.length} total`;
 
   for (const job of jobs) {
@@ -515,6 +544,7 @@ function renderQueue() {
     } else {
       const parts = [`${job.progress || 0}%`];
       if (job.speedBps > 0) parts.push(formatSpeed(job.speedBps));
+      if (job.eta > 0) parts.push(formatEta(job.eta));
       if (job.segmentsTotal > 0) parts.push(`${job.segmentsDone}/${job.segmentsTotal}`);
       else if (job.downloadedBytes > 0) parts.push(formatBytes(job.downloadedBytes));
       statusLine.textContent = parts.join(' · ');
@@ -526,12 +556,12 @@ function renderQueue() {
     const ctrl = document.createElement('div');
     ctrl.className = 'flex items-center gap-1 shrink-0';
 
-    if (job.status === 'downloading') {
+    if (job.status === 'downloading' && job.engine !== 'native') {
       const pauseBtn = iconButton('pause', 'Pause', async () => {
         await sendMsg({ action: 'PAUSE_JOB', jobId: job.id });
       });
       ctrl.appendChild(pauseBtn);
-    } else if (job.status === 'paused') {
+    } else if (job.status === 'paused' && job.engine !== 'native') {
       const resumeBtn = iconButton('play', 'Resume', async () => {
         await sendMsg({ action: 'RESUME_JOB', jobId: job.id });
       });
@@ -541,9 +571,9 @@ function renderQueue() {
         await sendMsg({ action: 'RETRY_JOB', jobId: job.id });
       });
       ctrl.appendChild(retryBtn);
-    } else if (job.status === 'completed' && job.downloadId) {
+    } else if (job.status === 'completed' && (job.filePath || job.downloadId)) {
       const folderBtn = iconButton('folder-open', 'Show in folder', async () => {
-        await sendMsg({ action: 'SHOW_DOWNLOAD', downloadId: job.downloadId });
+        await sendMsg({ action: 'SHOW_DOWNLOAD', filePath: job.filePath, downloadId: job.downloadId });
       });
       ctrl.appendChild(folderBtn);
     }
@@ -622,9 +652,9 @@ function renderHistory() {
     const actions = document.createElement('div');
     actions.className = 'flex items-center gap-1 shrink-0';
 
-    if (item.downloadId) {
-      actions.appendChild(iconButton('play', 'Open file', () => sendMsg({ action: 'OPEN_DOWNLOAD', downloadId: item.downloadId })));
-      actions.appendChild(iconButton('folder-open', 'Show in folder', () => sendMsg({ action: 'SHOW_DOWNLOAD', downloadId: item.downloadId })));
+    if (item.filePath || item.downloadId) {
+      actions.appendChild(iconButton('play', 'Open file', () => sendMsg({ action: 'OPEN_DOWNLOAD', filePath: item.filePath, downloadId: item.downloadId })));
+      actions.appendChild(iconButton('folder-open', 'Show in folder', () => sendMsg({ action: 'SHOW_DOWNLOAD', filePath: item.filePath, downloadId: item.downloadId })));
     }
 
     row.append(left, actions);
@@ -663,12 +693,23 @@ function renderSettings() {
   els.settingMinSize.value = String(s.minSizeBytes || DEFAULT_SETTINGS.minSizeBytes);
 
   document.querySelectorAll('.thread-opt').forEach((btn) => {
-    const selected = Number(btn.dataset.threads) === Number(s.threads || 4);
+    const selected = Number(btn.dataset.threads) === Number(s.threads || 8);
     btn.classList.toggle('bg-surface', selected);
     btn.classList.toggle('text-ink', selected);
     btn.classList.toggle('font-medium', selected);
     btn.classList.toggle('text-ink-muted', !selected);
   });
+
+  if (els.settingEngineStatus) {
+    const ns = state.nativeStatus;
+    if (ns?.connected) {
+      els.settingEngineStatus.textContent = `Native · ${ns.ytDlp || 'yt-dlp'}`;
+      els.settingEngineStatus.className = 'text-[11px] font-mono text-positive';
+    } else {
+      els.settingEngineStatus.textContent = 'Browser Mode';
+      els.settingEngineStatus.className = 'text-[11px] font-mono text-ink-muted';
+    }
+  }
 }
 
 async function updateSetting(patch) {
@@ -689,6 +730,7 @@ async function refreshState() {
   state.queue = resp.queue || [];
   state.history = resp.history || [];
   state.settings = resp.settings || DEFAULT_SETTINGS;
+  state.nativeStatus = resp.nativeStatus || state.nativeStatus;
   renderSettings();
   renderVideos();
   renderQueue();
@@ -718,6 +760,19 @@ function wireEvents() {
   });
 
   els.backBtn.addEventListener('click', () => switchView(lastMainTab));
+
+  els.openManagerBtn?.addEventListener('click', () => {
+    sendMsg({ action: 'OPEN_MANAGER' });
+  });
+
+  els.settingEngineCheck?.addEventListener('click', async () => {
+    const resp = await sendMsg({ action: 'PING_NATIVE' });
+    if (resp?.nativeStatus) {
+      state.nativeStatus = resp.nativeStatus;
+      renderSettings();
+      showToast(resp.nativeStatus.connected ? 'Native engine connected' : 'Companion not installed');
+    }
+  });
 
   els.clearCompletedBtn.addEventListener('click', async () => {
     await sendMsg({ action: 'CLEAR_COMPLETED_QUEUE' });

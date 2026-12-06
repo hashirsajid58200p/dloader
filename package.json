@@ -1,6 +1,6 @@
 {
   "name": "dloader-extension",
-  "version": "2.1.0",
+  "version": "3.0.0",
   "description": "Dloader — Universal Video Downloader Chrome Extension",
   "main": "background.js",
   "scripts": {
