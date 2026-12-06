@@ -50,8 +50,8 @@ html,
 body {
   margin: 0;
   padding: 0;
-  width: 368px;
-  height: 540px;
+  width: 384px;
+  height: 544px;
   overflow: hidden;
   background-color: var(--bg);
   color: var(--text-primary);

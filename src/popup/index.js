@@ -290,7 +290,7 @@ function renderVideos() {
     if (cardTab === 'audio' && audioFormats.length === 0) cardTab = 'video';
 
     const tabBar = document.createElement('div');
-    tabBar.className = 'px-3 py-1.5 border-t border-line bg-bg/60 flex items-center justify-between gap-2';
+    tabBar.className = 'h-10 px-3 border-t border-line bg-bg/60 flex items-center justify-between gap-2';
 
     const tabGroup = document.createElement('div');
     tabGroup.className = 'flex items-center gap-1';
@@ -306,8 +306,8 @@ function renderVideos() {
       tb.type = 'button';
       const active = cardTab === t.id;
       tb.className = active
-        ? 'h-6 px-2 rounded bg-raised border border-line-strong text-[11px] font-medium text-ink transition-colors'
-        : 'h-6 px-2 rounded border border-transparent text-[11px] font-medium text-ink-muted hover:text-ink transition-colors';
+        ? 'h-7 px-2.5 rounded-sm bg-raised border border-line-strong text-[11px] font-medium text-ink transition-colors'
+        : 'h-7 px-2.5 rounded-sm border border-transparent text-[11px] font-medium text-ink-muted hover:text-ink transition-colors';
       tb.textContent = t.label;
       tb.addEventListener('click', () => {
         mediaActiveTab.set(media.id, t.id);
@@ -321,7 +321,7 @@ function renderVideos() {
     if (videoFormats.length > 0) {
       const bestBtn = document.createElement('button');
       bestBtn.type = 'button';
-      bestBtn.className = 'h-6 px-2.5 rounded bg-accent hover:bg-accent-hover text-accent-fg text-[11px] font-medium inline-flex items-center gap-1 active:scale-[0.97] transition-[background-color,transform]';
+      bestBtn.className = 'h-7 px-2.5 rounded-sm bg-accent hover:bg-accent-hover text-accent-fg text-[11px] font-medium inline-flex items-center gap-1 active:scale-[0.97] transition-[background-color,transform]';
       bestBtn.innerHTML = `<span class="icon-[lucide--download] w-3 h-3"></span><span>Best ${videoFormats[0].label}</span>`;
       bestBtn.addEventListener('click', async () => {
         bestBtn.disabled = true;
@@ -347,7 +347,7 @@ function renderVideos() {
     if (cardTab === 'subs') {
       for (const sub of subsList) {
         const row = document.createElement('div');
-        row.className = 'h-[38px] px-3 flex items-center justify-between gap-2 hover:bg-raised transition-colors';
+        row.className = 'h-10 px-3 flex items-center justify-between gap-2 hover:bg-raised transition-colors';
 
         const left = document.createElement('div');
         left.className = 'flex items-center gap-2 min-w-0';
@@ -363,7 +363,7 @@ function renderVideos() {
 
         const dlBtn = document.createElement('button');
         dlBtn.type = 'button';
-        dlBtn.className = 'h-7 px-2.5 rounded bg-btn-bg hover:bg-btn-hover text-btn-fg text-[11px] font-medium active:scale-[0.97] transition-[background-color,transform]';
+        dlBtn.className = 'h-7 px-2.5 rounded-sm bg-btn-bg hover:bg-btn-hover text-btn-fg text-[11px] font-medium active:scale-[0.97] transition-[background-color,transform]';
         dlBtn.textContent = 'Save';
         dlBtn.addEventListener('click', async () => {
           await sendMsg({ action: 'DOWNLOAD_SUBTITLE', title: media.title, subtitle: sub });
@@ -385,7 +385,7 @@ function renderVideos() {
 
     for (const fmt of visibleFormats) {
       const row = document.createElement('div');
-      row.className = 'h-[40px] px-3 flex items-center justify-between gap-2 hover:bg-raised transition-colors';
+      row.className = 'h-10 px-3 flex items-center justify-between gap-2 hover:bg-raised transition-colors';
 
       const left = document.createElement('div');
       left.className = 'flex items-center gap-2 min-w-0 flex-1 tabular-nums';
@@ -508,7 +508,7 @@ function renderQueue() {
     const pct = Math.max(0, Math.min(100, Math.round(job.progress || 0)));
 
     const card = document.createElement('div');
-    card.className = 'bg-surface border border-line rounded-lg p-3 flex flex-col gap-2.5 shrink-0';
+    card.className = 'bg-surface border border-line rounded-lg p-3 flex flex-col gap-3 shrink-0';
 
     // Top row: filename + percentage / status + controls
     const top = document.createElement('div');
@@ -669,7 +669,7 @@ function renderHistory() {
 
   for (const item of items) {
     const row = document.createElement('div');
-    row.className = 'bg-surface border border-line rounded-lg px-3 py-2.5 flex items-center justify-between gap-2 shrink-0';
+    row.className = 'bg-surface border border-line rounded-lg p-3 flex items-center justify-between gap-3 shrink-0';
 
     const left = document.createElement('div');
     left.className = 'min-w-0 flex-1';

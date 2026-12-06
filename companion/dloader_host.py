@@ -54,6 +54,45 @@ def get_download_dir():
     return dl_dir
 
 
+def get_staging_root():
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+        root = os.path.join(base, "Dloader", "tmp")
+    else:
+        user = os.environ.get("USER") or os.environ.get("USERNAME")
+        if user and os.path.isdir(f"/home/{user}"):
+            base = f"/home/{user}/.cache"
+        else:
+            base = os.path.join(os.path.expanduser("~"), ".cache")
+        root = os.path.join(base, "dloader", "tmp")
+    os.makedirs(root, exist_ok=True)
+    return root
+
+
+def get_staging_dir(job_id):
+    safe_id = re.sub(r"[^a-zA-Z0-9_.-]+", "_", str(job_id or "job"))
+    path = os.path.join(get_staging_root(), safe_id)
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def cleanup_staging_dir(path):
+    if path and os.path.isdir(path):
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def prune_old_staging_dirs(max_age_sec=86400):
+    try:
+        root = get_staging_root()
+        now = time.time()
+        for entry in os.listdir(root):
+            full = os.path.join(root, entry)
+            if os.path.isdir(full) and (now - os.path.getmtime(full)) > max_age_sec:
+                shutil.rmtree(full, ignore_errors=True)
+    except Exception:
+        pass
+
+
 def get_tool_version(cmd, args):
     path = shutil.which(cmd)
     if not path:
@@ -321,8 +360,8 @@ def handle_download(msg):
     threads = max(2, min(16, int(msg.get("threads") or 8)))
 
     dl_dir = get_download_dir()
+    staging_dir = get_staging_dir(job_id)
     base_name = os.path.splitext(os.path.basename(filename))[0]
-    out_template = os.path.join(dl_dir, f"{base_name}.%(ext)s")
 
     cmd = build_ytdlp_base_args(headers)
     cmd += [
@@ -335,7 +374,9 @@ def handle_download(msg):
         "--progress-template",
         "DLOADER_PROG:%(progress.status)s|%(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(progress.fragment_index)s|%(progress.fragment_count)s",
         "--print", "after_move:DLOADER_FILE:%(filepath)s",
-        "-o", out_template,
+        "-P", f"temp:{staging_dir}",
+        "-P", f"home:{dl_dir}",
+        "-o", f"{base_name}.%(ext)s",
     ]
 
     protocol = fmt.get("protocol") or "native"
@@ -480,6 +521,8 @@ def handle_download(msg):
             "jobId": job_id,
             "error": str(exc)[:180],
         })
+    finally:
+        cleanup_staging_dir(staging_dir)
 
 
 def handle_cancel(msg):

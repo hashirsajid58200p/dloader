@@ -74,7 +74,8 @@ export async function setTabMeta(tabId, patch) {
     let changed = false;
     const updated = items.map((item) => {
       const next = { ...item };
-      if ((!next.title || next.title === 'Video' || next.title === next.host) && merged.title) {
+      const isBareHostTitle = !next.title || next.title === 'Video' || next.title === next.host || /^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(next.title.trim());
+      if (isBareHostTitle && merged.title && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(merged.title.trim())) {
         next.title = merged.title;
         changed = true;
       }

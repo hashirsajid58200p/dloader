@@ -41,10 +41,10 @@ function renderEngine(status) {
   if (status?.connected) {
     const extras = [status.ytDlp ? `yt-dlp ${status.ytDlp}` : 'yt-dlp', status.aria2c ? 'aria2c' : null].filter(Boolean).join(' · ');
     els.enginePill.textContent = `Native · ${extras}`;
-    els.enginePill.className = 'px-2.5 py-1 rounded-md bg-raised border border-positive/30 text-[12px] text-positive font-mono';
+    els.enginePill.className = 'h-8 px-3 rounded-md bg-raised border border-positive/30 text-[12px] text-positive font-mono inline-flex items-center';
   } else {
     els.enginePill.textContent = 'Browser Mode (keep tab open for large HLS)';
-    els.enginePill.className = 'px-2.5 py-1 rounded-md bg-raised border border-line text-[12px] text-ink-secondary font-mono';
+    els.enginePill.className = 'h-8 px-3 rounded-md bg-raised border border-line text-[12px] text-ink-secondary font-mono inline-flex items-center';
   }
 }
 
@@ -195,7 +195,7 @@ function renderHistory(items) {
 
   for (const item of items) {
     const row = document.createElement('div');
-    row.className = 'bg-surface border border-line rounded-lg px-4 py-3 flex items-center justify-between gap-3';
+    row.className = 'bg-surface border border-line rounded-lg p-4 flex items-center justify-between gap-3';
 
     const left = document.createElement('div');
     left.className = 'min-w-0 flex-1';

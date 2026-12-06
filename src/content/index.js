@@ -512,7 +512,7 @@ import {
       }
       .popover.open { display: flex; flex-direction: column; }
       .pop-head {
-        padding: 10px 12px;
+        padding: 12px;
         border-bottom: 1px solid rgba(255, 255, 255, 0.08);
         display: flex;
         align-items: center;
@@ -523,14 +523,14 @@ import {
         min-width: 0;
         font-size: 12px;
         font-weight: 600;
-        color: #ededed;
+        color: #f2f1ef;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
       }
       .best-btn {
-        height: 24px;
-        padding: 0 9px;
+        height: 28px;
+        padding: 0 10px;
         border-radius: 6px;
         background: #f05818;
         color: #ffffff;
@@ -544,8 +544,8 @@ import {
       }
       .best-btn:hover { background: #dc4c10; }
       .close-btn {
-        width: 24px;
-        height: 24px;
+        width: 28px;
+        height: 28px;
         border-radius: 6px;
         background: transparent;
         border: none;
@@ -626,7 +626,7 @@ import {
         text-overflow: ellipsis;
       }
       .fmt-btn {
-        height: 26px;
+        height: 28px;
         padding: 0 10px;
         border-radius: 6px;
         background: #f05818;

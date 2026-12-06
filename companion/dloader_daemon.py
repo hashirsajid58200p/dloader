@@ -21,11 +21,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from dloader_host import (
     build_ytdlp_base_args,
     clean_codec,
+    cleanup_staging_dir,
     get_download_dir,
+    get_staging_dir,
     get_tool_version,
     handle_open_path,
     parse_float,
     parse_int,
+    prune_old_staging_dirs,
     quality_tier,
     resolution_label,
 )
@@ -33,8 +36,9 @@ from dloader_host import (
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("DLOADER_PORT", "47921"))
 
-JOBS = {}        # job_id -> dict
-PROCS = {}       # job_id -> subprocess.Popen
+JOBS = {}          # job_id -> dict
+PROCS = {}         # job_id -> subprocess.Popen
+STAGING_DIRS = {}  # job_id -> temp staging path
 STATE_LOCK = threading.Lock()
 
 
@@ -197,8 +201,10 @@ def run_download_worker(payload):
     threads = max(2, min(16, int(payload.get("threads") or 8)))
 
     dl_dir = get_download_dir()
+    staging_dir = get_staging_dir(job_id)
+    with STATE_LOCK:
+        STAGING_DIRS[job_id] = staging_dir
     base_name = os.path.splitext(os.path.basename(filename))[0]
-    out_template = os.path.join(dl_dir, f"{base_name}.%(ext)s")
 
     cmd = build_ytdlp_base_args(headers)
     cmd += [
@@ -211,7 +217,9 @@ def run_download_worker(payload):
         "--progress-template",
         "DLOADER_PROG:%(progress.status)s|%(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(progress.fragment_index)s|%(progress.fragment_count)s",
         "--print", "after_move:DLOADER_FILE:%(filepath)s",
-        "-o", out_template,
+        "-P", f"temp:{staging_dir}",
+        "-P", f"home:{dl_dir}",
+        "-o", f"{base_name}.%(ext)s",
     ]
 
     protocol = fmt.get("protocol") or "native"
@@ -376,6 +384,10 @@ def run_download_worker(payload):
                     "error": str(exc)[:200],
                     "updatedAt": time.time(),
                 })
+    finally:
+        with STATE_LOCK:
+            STAGING_DIRS.pop(job_id, None)
+        cleanup_staging_dir(staging_dir)
 
 
 class DloaderHandler(BaseHTTPRequestHandler):
@@ -500,6 +512,7 @@ class DloaderHandler(BaseHTTPRequestHandler):
             with STATE_LOCK:
                 proc = PROCS.pop(job_id, None)
                 JOBS.pop(job_id, None)
+                staging_dir = STAGING_DIRS.pop(job_id, None)
             if proc and proc.poll() is None:
                 try:
                     os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
@@ -508,6 +521,15 @@ class DloaderHandler(BaseHTTPRequestHandler):
                         proc.terminate()
                     except Exception:
                         pass
+                try:
+                    proc.wait(timeout=2)
+                except Exception:
+                    try:
+                        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                    except Exception:
+                        pass
+            if staging_dir:
+                cleanup_staging_dir(staging_dir)
             self._send_json(200, {"ok": True})
             return
 
@@ -520,6 +542,7 @@ class DloaderHandler(BaseHTTPRequestHandler):
 
 
 def main():
+    prune_old_staging_dirs()
     ThreadingHTTPServer.allow_reuse_address = True
     server = ThreadingHTTPServer((HOST, PORT), DloaderHandler)
     try:

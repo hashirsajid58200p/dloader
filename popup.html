@@ -6,15 +6,15 @@
   <title>Dloader</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
-<body class="bg-bg text-ink font-sans text-[13px] leading-[18px] antialiased w-[368px] h-[540px] flex flex-col overflow-hidden">
+<body class="bg-bg text-ink font-sans text-[13px] leading-[18px] antialiased w-[384px] h-[544px] flex flex-col overflow-hidden">
 
   <!-- Top Header -->
-  <header class="h-[48px] px-4 bg-surface border-b border-line flex items-center justify-between shrink-0">
+  <header class="h-12 px-4 bg-surface border-b border-line flex items-center justify-between shrink-0">
     <div class="flex items-center gap-2 min-w-0">
-      <button id="back-btn" type="button" class="hidden w-7 h-7 -ml-1 rounded-md items-center justify-center text-ink-secondary hover:bg-raised hover:text-ink transition-colors" aria-label="Back">
+      <button id="back-btn" type="button" class="hidden w-8 h-8 -ml-1 rounded-md items-center justify-center text-ink-secondary hover:bg-raised hover:text-ink transition-colors" aria-label="Back">
         <span class="icon-[lucide--arrow-left] w-4 h-4"></span>
       </button>
-      <img id="header-logo" src="images/logo.png" alt="Dloader" class="w-6 h-6 rounded-[6px] shrink-0" />
+      <img id="header-logo" src="images/logo.png" alt="Dloader" class="w-6 h-6 rounded-sm shrink-0" />
       <span id="header-title" class="text-[15px] font-semibold tracking-[-0.01em] text-ink truncate">Dloader</span>
     </div>
 
@@ -33,12 +33,12 @@
 
     <!-- 1. Videos View -->
     <section id="view-videos" class="flex-1 min-h-0 flex flex-col overflow-hidden">
-      <div id="videos-list" class="flex-1 overflow-y-auto custom-scrollbar p-3 flex flex-col gap-3"></div>
+      <div id="videos-list" class="flex-1 overflow-y-auto custom-scrollbar p-4 flex flex-col gap-3"></div>
     </section>
 
     <!-- 2. Queue View -->
     <section id="view-queue" class="hidden flex-1 min-h-0 flex-col overflow-hidden">
-      <div id="queue-toolbar" class="px-4 py-2 border-b border-line flex items-center justify-between shrink-0 bg-bg">
+      <div id="queue-toolbar" class="h-10 px-4 border-b border-line flex items-center justify-between shrink-0 bg-bg">
         <span id="queue-summary" class="text-[12px] text-ink-muted tabular-nums">0 active</span>
         <div class="flex items-center gap-3">
           <button id="open-manager-btn" type="button" class="text-[12px] text-ink-secondary hover:text-ink inline-flex items-center gap-1 transition-colors">
@@ -48,23 +48,23 @@
           <button id="clear-completed-btn" type="button" class="hidden text-[12px] text-ink-secondary hover:text-ink transition-colors">Clear done</button>
         </div>
       </div>
-      <div id="queue-list" class="flex-1 overflow-y-auto custom-scrollbar p-3 flex flex-col gap-2.5"></div>
+      <div id="queue-list" class="flex-1 overflow-y-auto custom-scrollbar p-4 flex flex-col gap-3"></div>
     </section>
 
     <!-- 3. History View -->
     <section id="view-history" class="hidden flex-1 min-h-0 flex-col overflow-hidden">
-      <div id="history-toolbar" class="hidden px-4 py-2 border-b border-line flex items-center justify-between shrink-0 bg-bg">
+      <div id="history-toolbar" class="hidden h-10 px-4 border-b border-line flex items-center justify-between shrink-0 bg-bg">
         <span id="history-summary" class="text-[12px] text-ink-muted tabular-nums">0 saved</span>
         <button id="clear-history-btn" type="button" class="text-[12px] text-ink-secondary hover:text-negative transition-colors">Clear</button>
       </div>
-      <div id="history-list" class="flex-1 overflow-y-auto custom-scrollbar p-3 flex flex-col gap-2"></div>
+      <div id="history-list" class="flex-1 overflow-y-auto custom-scrollbar p-4 flex flex-col gap-3"></div>
     </section>
 
     <!-- 4. Settings View -->
-    <section id="view-settings" class="hidden flex-1 min-h-0 flex-col overflow-y-auto custom-scrollbar p-4 gap-2">
+    <section id="view-settings" class="hidden flex-1 min-h-0 flex-col overflow-y-auto custom-scrollbar p-4 gap-3">
       <div class="bg-surface border border-line rounded-lg divide-y divide-line">
         <!-- Dark theme -->
-        <div class="h-[46px] px-3.5 flex items-center justify-between">
+        <div class="h-12 px-4 flex items-center justify-between gap-3">
           <span class="text-[13px] font-medium text-ink">Dark theme</span>
           <button id="setting-theme" type="button" role="switch" aria-checked="true" class="toggle-track">
             <span class="toggle-knob"></span>
@@ -72,7 +72,7 @@
         </div>
 
         <!-- Inline video button -->
-        <div class="h-[46px] px-3.5 flex items-center justify-between">
+        <div class="h-12 px-4 flex items-center justify-between gap-3">
           <span class="text-[13px] font-medium text-ink">Inline video button</span>
           <button id="setting-inline" type="button" role="switch" aria-checked="true" class="toggle-track">
             <span class="toggle-knob"></span>
@@ -80,29 +80,29 @@
         </div>
 
         <!-- Native Engine Status -->
-        <div class="h-[46px] px-3.5 flex items-center justify-between gap-2">
+        <div class="h-12 px-4 flex items-center justify-between gap-3">
           <span class="text-[13px] font-medium text-ink">Engine</span>
           <div class="flex items-center gap-2">
             <span id="setting-engine-status" class="text-[11px] font-mono text-ink-muted">Checking…</span>
-            <button id="setting-engine-check" type="button" class="h-6 px-2 rounded bg-raised border border-line text-[11px] text-ink-secondary hover:text-ink transition-colors">Check</button>
+            <button id="setting-engine-check" type="button" class="h-7 px-2.5 rounded-sm bg-raised border border-line text-[11px] font-medium text-ink-secondary hover:text-ink transition-colors">Check</button>
           </div>
         </div>
 
         <!-- Parallel threads -->
-        <div class="h-[46px] px-3.5 flex items-center justify-between">
+        <div class="h-12 px-4 flex items-center justify-between gap-3">
           <span class="text-[13px] font-medium text-ink">Parallel threads</span>
-          <div id="setting-threads" class="flex items-center gap-1 bg-raised p-0.5 rounded-md border border-line">
-            <button type="button" data-threads="4" class="thread-opt px-2 py-0.5 text-[12px] rounded font-mono tabular-nums text-ink-secondary">4</button>
-            <button type="button" data-threads="8" class="thread-opt px-2 py-0.5 text-[12px] rounded font-mono tabular-nums text-ink-secondary">8</button>
-            <button type="button" data-threads="12" class="thread-opt px-2 py-0.5 text-[12px] rounded font-mono tabular-nums text-ink-secondary">12</button>
-            <button type="button" data-threads="16" class="thread-opt px-2 py-0.5 text-[12px] rounded font-mono tabular-nums text-ink-secondary">16</button>
+          <div id="setting-threads" class="flex items-center gap-1 bg-raised p-1 rounded-md border border-line">
+            <button type="button" data-threads="4" class="thread-opt h-6 px-2 text-[12px] rounded-sm font-mono tabular-nums text-ink-secondary">4</button>
+            <button type="button" data-threads="8" class="thread-opt h-6 px-2 text-[12px] rounded-sm font-mono tabular-nums text-ink-secondary">8</button>
+            <button type="button" data-threads="12" class="thread-opt h-6 px-2 text-[12px] rounded-sm font-mono tabular-nums text-ink-secondary">12</button>
+            <button type="button" data-threads="16" class="thread-opt h-6 px-2 text-[12px] rounded-sm font-mono tabular-nums text-ink-secondary">16</button>
           </div>
         </div>
 
         <!-- Minimum video size filter -->
-        <div class="h-[46px] px-3.5 flex items-center justify-between">
+        <div class="h-12 px-4 flex items-center justify-between gap-3">
           <span class="text-[13px] font-medium text-ink">Min video size</span>
-          <select id="setting-min-size" class="bg-raised border border-line rounded-md text-[12px] text-ink py-1 pl-2 pr-7 focus:outline-none focus:border-line-strong tabular-nums">
+          <select id="setting-min-size" class="h-8 bg-raised border border-line rounded-md text-[12px] text-ink py-0 pl-2.5 pr-7 focus:outline-none focus:border-line-strong tabular-nums">
             <option value="262144">256 KB</option>
             <option value="524288">512 KB</option>
             <option value="1048576">1 MB</option>
@@ -111,22 +111,22 @@
         </div>
       </div>
 
-      <div class="bg-surface border border-line rounded-lg divide-y divide-line mt-1">
-        <button id="setting-shortcuts" type="button" class="w-full h-[46px] px-3.5 flex items-center justify-between text-left hover:bg-raised transition-colors rounded-t-lg">
+      <div class="bg-surface border border-line rounded-lg divide-y divide-line">
+        <button id="setting-shortcuts" type="button" class="w-full h-12 px-4 flex items-center justify-between text-left hover:bg-raised transition-colors rounded-t-lg">
           <span class="text-[13px] font-medium text-ink">Keyboard shortcut</span>
-          <span class="flex items-center gap-1.5 text-[12px] text-ink-muted font-mono">
-            <kbd class="px-1.5 py-0.5 bg-raised border border-line rounded text-[11px] text-ink-secondary">Ctrl+Shift+D</kbd>
+          <span class="flex items-center gap-2 text-[12px] text-ink-muted font-mono">
+            <kbd class="px-2 py-0.5 bg-raised border border-line rounded-sm text-[11px] text-ink-secondary">Ctrl+Shift+D</kbd>
             <span class="icon-[lucide--external-link] w-3.5 h-3.5"></span>
           </span>
         </button>
 
-        <button id="setting-clear-history" type="button" class="w-full h-[46px] px-3.5 flex items-center justify-between text-left hover:bg-raised transition-colors rounded-b-lg">
+        <button id="setting-clear-history" type="button" class="w-full h-12 px-4 flex items-center justify-between text-left hover:bg-raised transition-colors rounded-b-lg">
           <span class="text-[13px] font-medium text-negative">Clear download history</span>
           <span class="icon-[lucide--trash-2] w-4 h-4 text-negative"></span>
         </button>
       </div>
 
-      <p class="text-[11px] text-ink-muted text-center mt-auto pt-3 tabular-nums">Dloader v3.1.0</p>
+      <p class="text-[11px] text-ink-muted text-center mt-auto pt-2 tabular-nums">Dloader v3.2.0</p>
     </section>
 
     <!-- Quiet toast feedback -->
@@ -134,19 +134,19 @@
   </main>
 
   <!-- Bottom Navigation -->
-  <nav id="bottom-nav" class="h-[54px] bg-surface border-t border-line px-2 flex items-center justify-around shrink-0">
-    <button id="nav-videos" data-tab="videos" type="button" class="nav-tab flex-1 h-[42px] rounded-md flex flex-col items-center justify-center gap-0.5 text-ink transition-colors">
+  <nav id="bottom-nav" class="h-14 bg-surface border-t border-line px-3 flex items-center justify-around gap-1 shrink-0">
+    <button id="nav-videos" data-tab="videos" type="button" class="nav-tab flex-1 h-10 rounded-md flex flex-col items-center justify-center gap-0.5 text-ink transition-colors">
       <span class="icon-[lucide--film] w-[18px] h-[18px]"></span>
       <span class="text-[11px] font-medium">Videos</span>
     </button>
-    <button id="nav-queue" data-tab="queue" type="button" class="nav-tab flex-1 h-[42px] rounded-md flex flex-col items-center justify-center gap-0.5 text-ink-muted transition-colors relative">
+    <button id="nav-queue" data-tab="queue" type="button" class="nav-tab flex-1 h-10 rounded-md flex flex-col items-center justify-center gap-0.5 text-ink-muted transition-colors relative">
       <span class="relative inline-flex items-center justify-center">
         <span class="icon-[lucide--download] w-[18px] h-[18px]"></span>
-        <span id="queue-badge" class="hidden absolute -top-1 -right-2.5 min-w-[15px] h-[15px] px-1 rounded-full bg-accent text-accent-fg text-[10px] font-semibold leading-[15px] text-center tabular-nums">0</span>
+        <span id="queue-badge" class="hidden absolute -top-1 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-accent text-accent-fg text-[10px] font-semibold leading-4 text-center tabular-nums">0</span>
       </span>
       <span class="text-[11px] font-medium">Queue</span>
     </button>
-    <button id="nav-history" data-tab="history" type="button" class="nav-tab flex-1 h-[42px] rounded-md flex flex-col items-center justify-center gap-0.5 text-ink-muted transition-colors">
+    <button id="nav-history" data-tab="history" type="button" class="nav-tab flex-1 h-10 rounded-md flex flex-col items-center justify-center gap-0.5 text-ink-muted transition-colors">
       <span class="icon-[lucide--history] w-[18px] h-[18px]"></span>
       <span class="text-[11px] font-medium">History</span>
     </button>
