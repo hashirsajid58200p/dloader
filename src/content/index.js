@@ -256,6 +256,10 @@ import {
     cap.classList.toggle('active', accent);
   }
 
+  const DOWNLOAD_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>';
+  const CHECK_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
+  const CLOSE_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+
   function renderPopoverContent() {
     if (!activeShadow) return;
     const panel = activeShadow.getElementById('dl-popover');
@@ -307,7 +311,10 @@ import {
     if (popoverTab === 'subs' && subs.length === 0) popoverTab = 'video';
 
     bestBtn.style.display = videoFormats.length > 0 ? 'inline-flex' : 'none';
-    bestBtn.onclick = () => triggerFormatDownload(currentMedia, videoFormats[0]);
+    if (videoFormats.length > 0) {
+      bestBtn.innerHTML = `${DOWNLOAD_SVG}<span class="btn-lbl">Best ${videoFormats[0].label || 'MP4'}</span>`;
+      bestBtn.onclick = () => triggerFormatDownload(currentMedia, videoFormats[0]);
+    }
 
     bodyEl.replaceChildren();
 
@@ -345,11 +352,13 @@ import {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'fmt-btn';
-        btn.textContent = 'Save';
+        btn.title = `Download ${sub.label || 'subtitles'}`;
+        btn.setAttribute('aria-label', btn.title);
+        btn.innerHTML = DOWNLOAD_SVG;
         btn.addEventListener('click', async () => {
           await safeSendMessage({ action: 'DOWNLOAD_SUBTITLE', title: currentMedia.title, subtitle: sub });
-          btn.textContent = 'Saved';
-          setTimeout(() => { btn.textContent = 'Save'; }, 1500);
+          btn.innerHTML = CHECK_SVG;
+          setTimeout(() => { btn.innerHTML = DOWNLOAD_SVG; }, 1500);
         });
 
         row.append(left, btn);
@@ -383,7 +392,9 @@ import {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'fmt-btn';
-    btn.textContent = 'Save';
+    btn.title = `Download ${fmt.label || 'video'}`;
+    btn.setAttribute('aria-label', btn.title);
+    btn.innerHTML = DOWNLOAD_SVG;
     btn.addEventListener('click', () => triggerFormatDownload(media, fmt));
 
     row.append(left, btn);
@@ -502,31 +513,92 @@ import {
       .popover {
         display: none;
         margin-top: 8px;
-        width: 326px;
-        background: #19191b;
-        color: #ededed;
+        width: 344px;
+        background: #1a1a1d;
+        color: #f2f1ef;
         border: 1px solid rgba(255, 255, 255, 0.12);
         border-radius: 12px;
-        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
         overflow: hidden;
       }
       .popover.open { display: flex; flex-direction: column; }
       .pop-head {
-        padding: 12px;
+        height: 44px;
+        padding: 0 12px;
         border-bottom: 1px solid rgba(255, 255, 255, 0.08);
         display: flex;
         align-items: center;
+        justify-content: space-between;
         gap: 8px;
       }
       .pop-title {
         flex: 1;
         min-width: 0;
-        font-size: 12px;
-        font-weight: 600;
+        font-size: 13px;
+        font-weight: 500;
+        line-height: 1;
         color: #f2f1ef;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
+      }
+      .close-btn {
+        width: 28px;
+        height: 28px;
+        border-radius: 6px;
+        background: #232327;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        color: #a5a5ac;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        transition: background-color 140ms ease, color 140ms ease;
+      }
+      .close-btn:hover { background: #2c2c31; color: #f2f1ef; }
+
+      .tabs-bar {
+        height: 44px;
+        padding: 0 12px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        background: rgba(20, 20, 22, 0.65);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .tab-group {
+        height: 28px;
+        padding: 2px;
+        border-radius: 6px;
+        background: #232327;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+      }
+      .tab-btn {
+        height: 100%;
+        padding: 0 10px;
+        border-radius: 4px;
+        border: 1px solid transparent;
+        background: transparent;
+        color: #7c7c84;
+        font-size: 11px;
+        font-weight: 500;
+        line-height: 1;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        transition: color 140ms ease, background-color 140ms ease;
+      }
+      .tab-btn:hover { color: #f2f1ef; }
+      .tab-btn.active {
+        background: #1a1a1d;
+        border-color: rgba(255, 255, 255, 0.14);
+        color: #f2f1ef;
       }
       .best-btn {
         height: 28px;
@@ -534,91 +606,63 @@ import {
         border-radius: 6px;
         background: #f05818;
         color: #ffffff;
-        border: none;
-        font-size: 11px;
-        font-weight: 600;
-        cursor: pointer;
-        align-items: center;
-        white-space: nowrap;
-        transition: background-color 140ms ease;
-      }
-      .best-btn:hover { background: #dc4c10; }
-      .close-btn {
-        width: 28px;
-        height: 28px;
-        border-radius: 6px;
-        background: transparent;
-        border: none;
-        color: #a1a1a6;
-        font-size: 15px;
-        cursor: pointer;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-      }
-      .close-btn:hover { background: #232325; color: #ededed; }
-
-      .tabs {
-        display: flex;
-        gap: 4px;
-        padding: 8px 12px;
-        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-        background: #141415;
-      }
-      .tab-btn {
-        height: 26px;
-        padding: 0 10px;
-        border-radius: 6px;
         border: 1px solid transparent;
-        background: transparent;
-        color: #a1a1a6;
-        font-size: 12px;
+        font-size: 11px;
         font-weight: 500;
+        line-height: 1;
         cursor: pointer;
         display: inline-flex;
         align-items: center;
+        justify-content: center;
+        gap: 6px;
+        white-space: nowrap;
+        flex-shrink: 0;
+        transition: background-color 140ms ease, transform 100ms ease;
       }
-      .tab-btn:hover { color: #ededed; }
-      .tab-btn.active {
-        background: #232325;
-        border-color: rgba(255, 255, 255, 0.12);
-        color: #ededed;
-      }
+      .best-btn:hover { background: #dc4c10; }
+      .best-btn:active { transform: scale(0.97); }
+      .best-btn svg { display: block; flex-shrink: 0; }
+      .best-btn .btn-lbl { display: inline-flex; align-items: center; line-height: 1; transform: translateY(-0.5px); }
 
       .pop-body {
-        max-height: 260px;
+        max-height: 264px;
         overflow-y: auto;
       }
       .pop-body::-webkit-scrollbar { width: 6px; }
       .pop-body::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.16); border-radius: 99px; }
 
       .fmt-row {
-        height: 40px;
+        height: 44px;
         padding: 0 12px;
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 8px;
-        border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        transition: background-color 140ms ease;
       }
       .fmt-row:last-child { border-bottom: none; }
-      .fmt-row:hover { background: #232325; }
+      .fmt-row:hover { background: #232327; }
       .fmt-left {
         display: flex;
         align-items: center;
-        gap: 6px;
+        gap: 8px;
         min-width: 0;
+        flex: 1;
         font-variant-numeric: tabular-nums;
       }
       .fmt-label {
         font-size: 12px;
-        font-weight: 600;
+        font-weight: 500;
+        line-height: 1;
         color: #f2f1ef;
         white-space: nowrap;
-        min-width: 62px;
+        width: 62px;
+        flex-shrink: 0;
       }
       .fmt-meta {
         font-size: 11px;
+        line-height: 1;
         color: #7c7c84;
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
         white-space: nowrap;
@@ -626,20 +670,23 @@ import {
         text-overflow: ellipsis;
       }
       .fmt-btn {
+        width: 28px;
         height: 28px;
-        padding: 0 10px;
+        padding: 0;
         border-radius: 6px;
         background: #f05818;
         color: #ffffff;
-        border: none;
-        font-size: 11px;
-        font-weight: 600;
+        border: 1px solid transparent;
         cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
         flex-shrink: 0;
         transition: background-color 140ms ease, transform 100ms ease;
       }
       .fmt-btn:hover { background: #dc4c10; }
-      .fmt-btn:active { transform: scale(0.97); }
+      .fmt-btn:active { transform: scale(0.95); }
+      .fmt-btn svg { display: block; flex-shrink: 0; }
       .empty-msg {
         padding: 22px 14px;
         text-align: center;
@@ -699,13 +746,15 @@ import {
     popover.innerHTML = `
       <div class="pop-head">
         <span id="dl-pop-title" class="pop-title">Video</span>
-        <button id="dl-best-btn" type="button" class="best-btn">Best MP4</button>
-        <button id="dl-close-btn" type="button" class="close-btn" aria-label="Close">×</button>
+        <button id="dl-close-btn" type="button" class="close-btn" aria-label="Close">${CLOSE_SVG}</button>
       </div>
-      <div class="tabs">
-        <button type="button" class="tab-btn active" data-tab="video">Video</button>
-        <button type="button" class="tab-btn" data-tab="audio">Audio</button>
-        <button id="dl-tab-subs" type="button" class="tab-btn" data-tab="subs">Subs</button>
+      <div class="tabs-bar">
+        <div class="tab-group">
+          <button type="button" class="tab-btn active" data-tab="video">Video</button>
+          <button type="button" class="tab-btn" data-tab="audio">Audio</button>
+          <button id="dl-tab-subs" type="button" class="tab-btn" data-tab="subs">Subs</button>
+        </div>
+        <button id="dl-best-btn" type="button" class="best-btn">${DOWNLOAD_SVG}<span class="btn-lbl">Best</span></button>
       </div>
       <div id="dl-pop-body" class="pop-body"></div>
     `;

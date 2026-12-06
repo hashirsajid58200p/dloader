@@ -158,8 +158,8 @@ function renderVideos() {
 
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'mt-1 h-8 px-3.5 rounded-md bg-btn-bg text-btn-fg text-[12px] font-medium inline-flex items-center gap-1.5 hover:opacity-90 active:scale-[0.98] transition-[opacity,transform]';
-    btn.innerHTML = '<span class="icon-[lucide--refresh-cw] w-3.5 h-3.5"></span><span>Rescan page</span>';
+    btn.className = 'mt-1 dl-btn dl-btn-md dl-btn-primary';
+    btn.innerHTML = '<span class="icon-[lucide--refresh-cw] w-3.5 h-3.5"></span><span class="dl-btn-label">Rescan page</span>';
     btn.addEventListener('click', handleRescan);
 
     empty.append(img, title, hint, btn);
@@ -242,11 +242,11 @@ function renderVideos() {
     info.append(titleEl, metaRow);
 
     const chevWrap = document.createElement('span');
-    chevWrap.className = 'w-7 h-7 rounded flex items-center justify-center text-ink-muted shrink-0';
+    chevWrap.className = 'w-7 h-7 rounded bg-raised border border-line flex items-center justify-center text-ink-muted shrink-0';
     const chev = document.createElement('span');
     chev.className = isCardCollapsed
-      ? 'icon-[lucide--chevron-down] w-4 h-4'
-      : 'icon-[lucide--chevron-up] w-4 h-4';
+      ? 'icon-[lucide--chevron-down] w-3.5 h-3.5'
+      : 'icon-[lucide--chevron-up] w-3.5 h-3.5';
     chevWrap.appendChild(chev);
 
     head.append(thumbWrap, info, chevWrap);
@@ -324,8 +324,8 @@ function renderVideos() {
     if (videoFormats.length > 0) {
       const bestBtn = document.createElement('button');
       bestBtn.type = 'button';
-      bestBtn.className = 'h-7 px-2.5 rounded bg-accent hover:bg-accent-hover text-accent-fg text-[11px] font-medium inline-flex items-center justify-center gap-1.5 leading-none active:scale-[0.97] transition-[background-color,transform]';
-      bestBtn.innerHTML = `<span class="icon-[lucide--download] w-3.5 h-3.5"></span><span>Best ${videoFormats[0].label}</span>`;
+      bestBtn.className = 'dl-btn dl-btn-sm dl-btn-primary';
+      bestBtn.innerHTML = `<span class="icon-[lucide--download] w-3.5 h-3.5"></span><span class="dl-btn-label">Best ${videoFormats[0].label}</span>`;
       bestBtn.addEventListener('click', async () => {
         bestBtn.disabled = true;
         const resp = await sendMsg({ action: 'START_DOWNLOAD', media, format: videoFormats[0] });
@@ -350,24 +350,24 @@ function renderVideos() {
     if (cardTab === 'subs') {
       for (const sub of subsList) {
         const row = document.createElement('div');
-        row.className = 'h-10 px-3 flex items-center justify-between gap-2 hover:bg-raised transition-colors';
+        row.className = 'h-11 px-3 flex items-center justify-between gap-2 hover:bg-raised transition-colors';
 
         const left = document.createElement('div');
         left.className = 'flex items-center gap-2 min-w-0';
         const icon = document.createElement('span');
         icon.className = 'icon-[lucide--subtitles] w-3.5 h-3.5 text-ink-muted shrink-0';
         const lbl = document.createElement('span');
-        lbl.className = 'text-[12px] font-medium text-ink truncate';
+        lbl.className = 'text-[12px] font-medium text-ink leading-none truncate';
         lbl.textContent = sub.label || sub.lang || 'Subtitles';
         const extTag = document.createElement('span');
-        extTag.className = 'text-[11px] font-mono text-ink-muted';
+        extTag.className = 'text-[11px] font-mono text-ink-muted leading-none';
         extTag.textContent = sub.url.toLowerCase().includes('.srt') ? 'SRT' : 'VTT';
         left.append(icon, lbl, extTag);
 
         const dlBtn = document.createElement('button');
         dlBtn.type = 'button';
-        dlBtn.className = 'h-7 px-2.5 rounded bg-btn-bg hover:bg-btn-hover text-btn-fg text-[11px] font-medium inline-flex items-center justify-center leading-none active:scale-[0.97] transition-[background-color,transform]';
-        dlBtn.textContent = 'Save';
+        dlBtn.className = 'dl-btn dl-btn-sm dl-btn-primary';
+        dlBtn.innerHTML = '<span class="icon-[lucide--download] w-3.5 h-3.5"></span><span class="dl-btn-label">Save</span>';
         dlBtn.addEventListener('click', async () => {
           await sendMsg({ action: 'DOWNLOAD_SUBTITLE', title: media.title, subtitle: sub });
           showToast('Subtitle saved');
@@ -388,13 +388,13 @@ function renderVideos() {
 
     for (const fmt of visibleFormats) {
       const row = document.createElement('div');
-      row.className = 'h-10 px-3 flex items-center justify-between gap-2 hover:bg-raised transition-colors';
+      row.className = 'h-11 px-3 flex items-center justify-between gap-2 hover:bg-raised transition-colors';
 
       const left = document.createElement('div');
-      left.className = 'flex items-center gap-2 min-w-0 flex-1 tabular-nums';
+      left.className = 'flex items-center gap-1.5 min-w-0 flex-1 tabular-nums';
 
       const label = document.createElement('span');
-      label.className = 'text-[12px] font-medium text-ink leading-none whitespace-nowrap w-[62px] shrink-0';
+      label.className = 'text-[12px] font-medium text-ink leading-none whitespace-nowrap w-[58px] shrink-0';
       label.textContent = fmt.label || 'Auto';
 
       const metaParts = [(fmt.ext || 'mp4').toUpperCase()];
@@ -409,13 +409,13 @@ function renderVideos() {
       left.append(label, metaText);
 
       const actions = document.createElement('div');
-      actions.className = 'flex items-center gap-1.5 shrink-0';
+      actions.className = 'flex items-center gap-2 shrink-0';
 
       const copyBtn = document.createElement('button');
       copyBtn.type = 'button';
       copyBtn.title = 'Copy link';
       copyBtn.ariaLabel = 'Copy link';
-      copyBtn.className = 'w-7 h-7 rounded border border-line bg-raised flex items-center justify-center text-ink-muted hover:text-ink hover:bg-raised-hover transition-colors';
+      copyBtn.className = 'dl-btn dl-btn-icon-sm dl-btn-muted';
       copyBtn.innerHTML = '<span class="icon-[lucide--copy] w-3.5 h-3.5"></span>';
       copyBtn.addEventListener('click', async () => {
         await navigator.clipboard.writeText(fmt.url);
@@ -424,8 +424,8 @@ function renderVideos() {
 
       const dlBtn = document.createElement('button');
       dlBtn.type = 'button';
-      dlBtn.className = 'h-7 px-2.5 rounded bg-btn-bg hover:bg-btn-hover text-btn-fg text-[11px] font-medium inline-flex items-center justify-center gap-1.5 leading-none active:scale-[0.97] transition-[background-color,transform]';
-      dlBtn.innerHTML = '<span class="icon-[lucide--download] w-3.5 h-3.5"></span><span>Save</span>';
+      dlBtn.className = 'dl-btn dl-btn-sm dl-btn-primary';
+      dlBtn.innerHTML = '<span class="icon-[lucide--download] w-3.5 h-3.5"></span><span class="dl-btn-label">Save</span>';
       dlBtn.addEventListener('click', async () => {
         dlBtn.disabled = true;
         const resp = await sendMsg({ action: 'START_DOWNLOAD', media, format: fmt });
@@ -450,11 +450,11 @@ function renderVideos() {
       const expandKey = `${media.id}_${cardTab}`;
       const moreBtn = document.createElement('button');
       moreBtn.type = 'button';
-      moreBtn.className = 'w-full h-7 border-t border-line text-[11px] text-ink-secondary hover:text-ink hover:bg-raised flex items-center justify-center gap-1 transition-colors';
+      moreBtn.className = 'dl-btn w-full h-9 rounded-none border-0 border-t border-line text-[11px] text-ink-secondary hover:text-ink hover:bg-raised';
       if (isExpanded) {
-        moreBtn.innerHTML = '<span>Show fewer</span><span class="icon-[lucide--chevron-up] w-3.5 h-3.5"></span>';
+        moreBtn.innerHTML = '<span class="dl-btn-label">Show fewer</span><span class="icon-[lucide--chevron-up] w-3.5 h-3.5"></span>';
       } else {
-        moreBtn.innerHTML = `<span>${activeList.length - 5} more</span><span class="icon-[lucide--chevron-down] w-3.5 h-3.5"></span>`;
+        moreBtn.innerHTML = `<span class="dl-btn-label">${activeList.length - 5} more</span><span class="icon-[lucide--chevron-down] w-3.5 h-3.5"></span>`;
       }
       moreBtn.addEventListener('click', () => {
         if (expandedMediaIds.has(expandKey)) expandedMediaIds.delete(expandKey);
@@ -727,8 +727,8 @@ function iconButton(iconName, label, onClick, variant = 'neutral') {
   btn.title = label;
   btn.ariaLabel = label;
   btn.className = variant === 'primary'
-    ? 'w-7 h-7 rounded bg-btn-bg hover:bg-btn-hover text-btn-fg flex items-center justify-center transition-colors active:scale-95'
-    : 'w-7 h-7 rounded bg-raised border border-line flex items-center justify-center text-ink-secondary hover:text-ink hover:bg-raised-hover transition-colors active:scale-95';
+    ? 'dl-btn dl-btn-icon-sm dl-btn-primary'
+    : 'dl-btn dl-btn-icon-sm dl-btn-muted';
   const span = document.createElement('span');
   span.className = `${ICON_CLASS[iconName] || ''} w-3.5 h-3.5`;
   btn.appendChild(span);

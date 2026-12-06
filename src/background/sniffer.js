@@ -217,13 +217,13 @@ export function mergeMediaList(items, enriched) {
     for (const fmt of enriched.formats) {
       const idx = mergedFormats.findIndex(
         (f) => (f.url === fmt.url && f.protocol === fmt.protocol && f.ext === fmt.ext) ||
-          (f.label === fmt.label && f.ext === fmt.ext && f.hasVideo === fmt.hasVideo && f.protocol === fmt.protocol)
+          (f.label === fmt.label && f.ext === fmt.ext && f.hasVideo === fmt.hasVideo)
       );
       if (idx === -1) {
         mergedFormats.push(fmt);
       } else if (
         (fmt.protocol === 'native' && mergedFormats[idx].protocol !== 'native') ||
-        (fmt.sizeBytes || 0) > (mergedFormats[idx].sizeBytes || 0) ||
+        (fmt.protocol === mergedFormats[idx].protocol && (fmt.sizeBytes || 0) > (mergedFormats[idx].sizeBytes || 0)) ||
         (fmt.audioUrl && !mergedFormats[idx].audioUrl)
       ) {
         mergedFormats[idx] = { ...mergedFormats[idx], ...fmt };

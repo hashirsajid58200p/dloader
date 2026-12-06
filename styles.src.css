@@ -69,9 +69,119 @@ img {
 
 /* Keep Iconify spans optically centered inside flex buttons */
 [class*="icon-["] {
-  display: inline-block;
+  display: block;
   flex-shrink: 0;
-  vertical-align: middle;
+  line-height: 1;
+}
+
+/* Unified Button System — identical geometry & optical icon+text centering everywhere */
+@layer components {
+  .dl-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    border-radius: 6px;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    flex-shrink: 0;
+    user-select: none;
+    cursor: pointer;
+    border: 1px solid transparent;
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 100ms ease;
+  }
+
+  .dl-btn:active {
+    transform: scale(0.97);
+  }
+
+  .dl-btn:disabled {
+    opacity: 0.6;
+    pointer-events: none;
+  }
+
+  .dl-btn > .dl-btn-label {
+    display: inline-flex;
+    align-items: center;
+    line-height: 1;
+    transform: translateY(-0.5px);
+  }
+
+  .dl-btn-sm {
+    height: 28px;
+    padding: 0 10px;
+    font-size: 11px;
+  }
+
+  .dl-btn-md {
+    height: 32px;
+    padding: 0 12px;
+    font-size: 12px;
+  }
+
+  .dl-btn-icon-sm {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+  }
+
+  .dl-btn-icon-md {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+  }
+
+  .dl-btn-primary {
+    background-color: var(--btn-primary-bg);
+    color: var(--btn-primary-fg);
+  }
+
+  .dl-btn-primary:hover {
+    background-color: var(--btn-primary-hover);
+  }
+
+  .dl-btn-secondary {
+    background-color: var(--raised);
+    color: var(--text-primary);
+    border-color: var(--border);
+  }
+
+  .dl-btn-secondary:hover {
+    background-color: var(--raised-hover);
+  }
+
+  .dl-btn-muted {
+    background-color: var(--raised);
+    color: var(--text-secondary);
+    border-color: var(--border);
+  }
+
+  .dl-btn-muted:hover {
+    background-color: var(--raised-hover);
+    color: var(--text-primary);
+  }
+
+  .dl-btn-danger {
+    background-color: var(--raised);
+    color: var(--text-secondary);
+    border-color: var(--border);
+  }
+
+  .dl-btn-danger:hover {
+    background-color: var(--raised-hover);
+    color: var(--negative);
+  }
+
+  .dl-btn-ghost {
+    background-color: transparent;
+    color: var(--text-secondary);
+  }
+
+  .dl-btn-ghost:hover {
+    background-color: var(--raised);
+    color: var(--text-primary);
+  }
 }
 
 .custom-scrollbar::-webkit-scrollbar {

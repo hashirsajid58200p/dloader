@@ -234,13 +234,16 @@ function actionBtn(text, onClick, variant = 'neutral') {
   const b = document.createElement('button');
   b.type = 'button';
   if (variant === 'primary') {
-    b.className = 'h-8 px-3 rounded bg-btn-bg hover:bg-btn-hover text-btn-fg text-[12px] font-medium inline-flex items-center justify-center leading-none active:scale-[0.97] transition-[background-color,transform]';
+    b.className = 'dl-btn dl-btn-md dl-btn-primary';
   } else if (variant === 'danger') {
-    b.className = 'h-8 px-3 rounded bg-raised border border-line text-[12px] font-medium text-ink-secondary hover:text-negative inline-flex items-center justify-center leading-none transition-colors';
+    b.className = 'dl-btn dl-btn-md dl-btn-danger';
   } else {
-    b.className = 'h-8 px-3 rounded bg-raised border border-line text-[12px] font-medium text-ink hover:bg-raised-hover inline-flex items-center justify-center leading-none transition-colors';
+    b.className = 'dl-btn dl-btn-md dl-btn-secondary';
   }
-  b.textContent = text;
+  const lbl = document.createElement('span');
+  lbl.className = 'dl-btn-label';
+  lbl.textContent = text;
+  b.appendChild(lbl);
   b.addEventListener('click', onClick);
   return b;
 }
