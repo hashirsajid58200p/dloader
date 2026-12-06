@@ -326,8 +326,12 @@ def handle_download(msg):
 
     cmd = build_ytdlp_base_args(headers)
     cmd += [
-        "--concurrent-fragments", str(threads),
+        "--no-simulate",
+        "--no-quiet",
+        "--progress",
         "--newline",
+        "--progress-delta", "0.25",
+        "--concurrent-fragments", str(threads),
         "--progress-template",
         "DLOADER_PROG:%(progress.status)s|%(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(progress.fragment_index)s|%(progress.fragment_count)s",
         "--print", "after_move:DLOADER_FILE:%(filepath)s",

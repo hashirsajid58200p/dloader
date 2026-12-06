@@ -202,8 +202,12 @@ def run_download_worker(payload):
 
     cmd = build_ytdlp_base_args(headers)
     cmd += [
-        "--concurrent-fragments", str(threads),
+        "--no-simulate",
+        "--no-quiet",
+        "--progress",
         "--newline",
+        "--progress-delta", "0.25",
+        "--concurrent-fragments", str(threads),
         "--progress-template",
         "DLOADER_PROG:%(progress.status)s|%(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(progress.fragment_index)s|%(progress.fragment_count)s",
         "--print", "after_move:DLOADER_FILE:%(filepath)s",
@@ -213,6 +217,7 @@ def run_download_worker(payload):
     protocol = fmt.get("protocol") or "native"
     fmt_id = fmt.get("formatId")
     height = int(fmt.get("height") or 0)
+    is_dual_stream = False
 
     if shutil.which("aria2c") and protocol not in ("hls",):
         cmd += ["--downloader", "aria2c", "--external-downloader-args", f"aria2c:-x {min(16, threads * 2)} -s {min(16, threads * 2)} -k 1M"]
@@ -231,6 +236,7 @@ def run_download_worker(payload):
     elif protocol == "hls":
         cmd += ["--merge-output-format", "mp4", "--remux-video", "mp4"]
     else:
+        is_dual_stream = True
         if fmt_id and not str(fmt_id).startswith("fmt_"):
             cmd += ["-f", f"{fmt_id}+bestaudio[ext=m4a]/{fmt_id}+bestaudio/{fmt_id}/best", "--merge-output-format", "mp4"]
         elif height > 0:
@@ -241,12 +247,15 @@ def run_download_worker(payload):
     cmd.append(url)
 
     try:
+        env = os.environ.copy()
+        env["PYTHONUNBUFFERED"] = "1"
         proc = subprocess.Popen(
             cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
             bufsize=1,
+            env=env,
             start_new_session=True,
         )
         with STATE_LOCK:
@@ -256,6 +265,8 @@ def run_download_worker(payload):
         last_error = ""
         last_bytes = 0
         last_total = 0
+        stream_index = 0
+        best_pct = 0
 
         for raw_line in proc.stdout:
             line = raw_line.strip()
@@ -264,11 +275,14 @@ def run_download_worker(payload):
             if line.startswith("DLOADER_FILE:"):
                 final_filepath = line[len("DLOADER_FILE:"):].strip()
                 continue
+            if line.startswith("[download] Destination:"):
+                stream_index += 1
+                continue
             if line.startswith("DLOADER_PROG:"):
                 parts = line[len("DLOADER_PROG:"):].split("|")
                 if len(parts) >= 9:
                     st = parts[0]
-                    pct = parse_float(parts[1], 0.0)
+                    raw_pct = parse_float(parts[1], 0.0)
                     dl_b = parse_int(parts[2], 0)
                     tot_b = parse_int(parts[3], 0) or parse_int(parts[4], 0)
                     spd = parse_float(parts[5], 0.0)
@@ -278,15 +292,29 @@ def run_download_worker(payload):
                     last_bytes = max(last_bytes, dl_b)
                     last_total = max(last_total, tot_b)
 
+                    # Keep overall percentage strictly monotonic across video + audio streams
+                    if is_dual_stream:
+                        if stream_index <= 1:
+                            mapped_pct = int(round(raw_pct * 0.85))
+                        else:
+                            mapped_pct = 85 + int(round(raw_pct * 0.10))
+                    else:
+                        mapped_pct = int(round(raw_pct * 0.95))
+
+                    best_pct = max(best_pct, min(95, mapped_pct))
+
                     with STATE_LOCK:
                         if job_id in JOBS:
                             if st == "finished":
+                                next_status = "downloading" if (is_dual_stream and stream_index <= 1) else "muxing"
+                                next_pct = max(best_pct, 85 if next_status == "downloading" else 96)
+                                best_pct = next_pct
                                 JOBS[job_id].update({
-                                    "status": "muxing",
-                                    "progress": 96,
+                                    "status": next_status,
+                                    "progress": next_pct,
                                     "speedBps": 0,
-                                    "downloadedBytes": last_bytes,
-                                    "totalBytes": last_total,
+                                    "downloadedBytes": dl_b or last_bytes,
+                                    "totalBytes": tot_b or last_total,
                                     "segmentsDone": seg_done,
                                     "segmentsTotal": seg_tot,
                                     "updatedAt": time.time(),
@@ -294,7 +322,7 @@ def run_download_worker(payload):
                             else:
                                 JOBS[job_id].update({
                                     "status": "downloading",
-                                    "progress": min(95, int(round(pct))),
+                                    "progress": best_pct,
                                     "speedBps": int(spd),
                                     "eta": eta,
                                     "downloadedBytes": dl_b,
@@ -308,9 +336,10 @@ def run_download_worker(payload):
             if "ERROR:" in line:
                 last_error = re.sub(r"^ERROR:\s*(\[[^\]]+\]\s*[^:]+:\s*)?", "", line)[:200]
             elif "[Merger]" in line or "[ExtractAudio]" in line or "[VideoRemuxer]" in line:
+                best_pct = max(best_pct, 97)
                 with STATE_LOCK:
                     if job_id in JOBS:
-                        JOBS[job_id].update({"status": "muxing", "progress": 97, "speedBps": 0, "updatedAt": time.time()})
+                        JOBS[job_id].update({"status": "muxing", "progress": best_pct, "speedBps": 0, "updatedAt": time.time()})
 
         rc = proc.wait()
         with STATE_LOCK:

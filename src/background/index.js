@@ -224,6 +224,55 @@ async function saveProcessedBlob(jobId, { blobUrl, filename, sizeBytes }) {
   }
 }
 
+let directPollTimer = null;
+const directSpeedSamples = new Map(); // downloadId -> { bytes, time }
+
+function ensureDirectDownloadPoller() {
+  if (directPollTimer) return;
+  directPollTimer = setInterval(async () => {
+    const queue = await getQueue();
+    const activeDirect = queue.filter(
+      (j) => j.engine === 'browser' && j.downloadId != null && j.status === 'downloading' && j.progress < 99
+    );
+    if (activeDirect.length === 0) {
+      clearInterval(directPollTimer);
+      directPollTimer = null;
+      directSpeedSamples.clear();
+      return;
+    }
+
+    const now = Date.now();
+    for (const job of activeDirect) {
+      try {
+        const [item] = await chrome.downloads.search({ id: job.downloadId });
+        if (!item || item.state === 'complete') continue;
+
+        const recv = item.bytesReceived || 0;
+        const tot = item.totalBytes > 0 ? item.totalBytes : (job.totalBytes || 0);
+        const pct = tot > 0 ? Math.min(99, Math.round((recv / tot) * 100)) : job.progress;
+
+        const prev = directSpeedSamples.get(job.downloadId);
+        let speedBps = job.speedBps || 0;
+        if (prev && now > prev.time && recv >= prev.bytes) {
+          speedBps = Math.round(((recv - prev.bytes) * 1000) / (now - prev.time));
+        }
+        directSpeedSamples.set(job.downloadId, { bytes: recv, time: now });
+
+        const eta = speedBps > 0 && tot > recv ? Math.round((tot - recv) / speedBps) : 0;
+        await updateJob(job.id, {
+          progress: pct,
+          downloadedBytes: recv,
+          totalBytes: tot,
+          speedBps,
+          eta
+        });
+      } catch {
+        // ignore transient search errors
+      }
+    }
+  }, 500);
+}
+
 // ----- Unified Download Dispatcher (Native Companion -> Persistent Browser Fallback) -----
 
 async function startDownloadJob({ media, format }) {
@@ -350,6 +399,7 @@ async function startDownloadJob({ media, format }) {
         conflictAction: 'uniquify'
       });
       await updateJob(jobId, { downloadId, status: 'downloading' });
+      ensureDirectDownloadPoller();
     } catch (err) {
       await clearHeaderRules(jobId);
       await updateJob(jobId, { status: 'error', error: err?.message || 'Download failed to start' });
