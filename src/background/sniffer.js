@@ -1,0 +1,546 @@
+// Non-blocking chrome.webRequest media sniffer + per-tab session store
+
+import {
+  DEFAULT_SETTINGS,
+  createId,
+  getHostname,
+  guessExtFromContentType,
+  isIgnoredMediaUrl,
+  qualityRank,
+  resolutionToLabel,
+  stripByteRangeParams
+} from '../shared/schema.js';
+import { parseDashManifest, parseHlsManifest } from './parsers.js';
+import { clearHeaderRules, registerHeaderRules } from './dnr.js';
+
+// Bounded in-memory request header cache (short-lived within a single request lifecycle)
+const requestHeadersCache = new Map();
+const MAX_HEADER_CACHE = 400;
+
+function rememberRequestHeaders(requestId, headersObj) {
+  if (requestHeadersCache.size >= MAX_HEADER_CACHE) {
+    const firstKey = requestHeadersCache.keys().next().value;
+    requestHeadersCache.delete(firstKey);
+  }
+  requestHeadersCache.set(requestId, headersObj);
+}
+
+export function tabMediaKey(tabId) {
+  return `tab_media_${tabId}`;
+}
+
+export function tabMetaKey(tabId) {
+  return `tab_meta_${tabId}`;
+}
+
+export async function getSettings() {
+  const { dloader_settings } = await chrome.storage.local.get('dloader_settings');
+  return { ...DEFAULT_SETTINGS, ...(dloader_settings || {}) };
+}
+
+export async function getTabMedia(tabId) {
+  if (tabId == null || tabId < 0) return [];
+  const key = tabMediaKey(tabId);
+  const res = await chrome.storage.session.get(key);
+  return Array.isArray(res[key]) ? res[key] : [];
+}
+
+export async function setTabMedia(tabId, items) {
+  if (tabId == null || tabId < 0) return;
+  const key = tabMediaKey(tabId);
+  await chrome.storage.session.set({ [key]: items });
+  await updateTabBadge(tabId, items.length);
+}
+
+export async function getTabMeta(tabId) {
+  if (tabId == null || tabId < 0) return {};
+  const key = tabMetaKey(tabId);
+  const res = await chrome.storage.session.get(key);
+  return res[key] || {};
+}
+
+export async function setTabMeta(tabId, patch) {
+  if (tabId == null || tabId < 0) return;
+  const prev = await getTabMeta(tabId);
+  const merged = { ...prev, ...patch };
+  await chrome.storage.session.set({ [tabMetaKey(tabId)]: merged });
+
+  // Propagate improved page title/thumbnail/subtitles onto existing media items in this tab
+  const items = await getTabMedia(tabId);
+  if (items.length > 0) {
+    let changed = false;
+    const updated = items.map((item) => {
+      const next = { ...item };
+      if ((!next.title || next.title === 'Video' || next.title === next.host) && merged.title) {
+        next.title = merged.title;
+        changed = true;
+      }
+      if (!next.thumbnail && merged.thumbnail) {
+        next.thumbnail = merged.thumbnail;
+        changed = true;
+      }
+      if (!next.duration && merged.duration) {
+        next.duration = merged.duration;
+        changed = true;
+      }
+      if (merged.isDrm && !next.isDrm) {
+        next.isDrm = true;
+        changed = true;
+      }
+      if (Array.isArray(merged.subtitles) && merged.subtitles.length > 0) {
+        const existing = next.subtitles || [];
+        const combined = [...existing];
+        for (const sub of merged.subtitles) {
+          if (!combined.some((s) => s.url === sub.url)) {
+            combined.push(sub);
+            changed = true;
+          }
+        }
+        next.subtitles = combined;
+      }
+      return next;
+    });
+    if (changed) {
+      await setTabMedia(tabId, updated);
+    }
+  }
+}
+
+export async function clearTabMedia(tabId) {
+  if (tabId == null || tabId < 0) return;
+  await chrome.storage.session.remove([tabMediaKey(tabId), tabMetaKey(tabId)]);
+  await updateTabBadge(tabId, 0);
+}
+
+export async function updateTabBadge(tabId, count) {
+  try {
+    await chrome.action.setBadgeBackgroundColor({ tabId, color: '#E85D2A' });
+    await chrome.action.setBadgeTextColor({ tabId, color: '#FFFFFF' });
+    await chrome.action.setBadgeText({ tabId, text: count > 0 ? String(Math.min(count, 99)) : '' });
+  } catch {
+    // Tab may have closed
+  }
+}
+
+async function fetchManifestText(url, headers) {
+  const tempJobId = createId('parse');
+  await registerHeaderRules(tempJobId, [url], headers);
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    const resp = await fetch(url, {
+      credentials: 'include',
+      signal: controller.signal
+    });
+    clearTimeout(timer);
+    if (!resp.ok) return null;
+    return await resp.text();
+  } catch {
+    return null;
+  } finally {
+    await clearHeaderRules(tempJobId);
+  }
+}
+
+function getHeader(headers, name) {
+  if (!Array.isArray(headers)) return '';
+  const target = name.toLowerCase();
+  const hit = headers.find((h) => h.name && h.name.toLowerCase() === target);
+  return hit ? hit.value || '' : '';
+}
+
+function normalizeDedupKey(url, protocol) {
+  const clean = stripByteRangeParams(url);
+  try {
+    const u = new URL(clean);
+    if (u.hostname.includes('googlevideo.com')) {
+      return `yt_${u.searchParams.get('id') || ''}_${u.searchParams.get('itag') || ''}`;
+    }
+    if (u.hostname.includes('fbcdn.net') || u.hostname.includes('cdninstagram.com')) {
+      return `meta_${u.pathname}`;
+    }
+    return `${protocol}_${u.origin}${u.pathname}`;
+  } catch {
+    return `${protocol}_${clean}`;
+  }
+}
+
+/**
+ * Merge or add a MediaItem into the tab's session store cleanly (deduplicating noise).
+ */
+export async function upsertTabMedia(tabId, incoming) {
+  if (tabId == null || tabId < 0 || !incoming) return;
+  const meta = await getTabMeta(tabId);
+  const items = await getTabMedia(tabId);
+
+  const enriched = {
+    id: incoming.id || createId('med'),
+    dedupKey: incoming.dedupKey || normalizeDedupKey(incoming.sourceUrl || '', incoming.protocol || 'direct'),
+    sourceUrl: incoming.sourceUrl || '',
+    host: incoming.host || getHostname(incoming.sourceUrl || meta.pageUrl || ''),
+    title: incoming.title || meta.title || getHostname(meta.pageUrl || incoming.sourceUrl || '') || 'Video',
+    thumbnail: incoming.thumbnail || meta.thumbnail || '',
+    duration: incoming.duration || meta.duration || 0,
+    protocol: incoming.protocol || 'direct',
+    isDrm: Boolean(incoming.isDrm || meta.isDrm),
+    headers: incoming.headers || {},
+    formats: Array.isArray(incoming.formats) ? incoming.formats : [],
+    subtitles: Array.isArray(incoming.subtitles) ? incoming.subtitles : (meta.subtitles || []),
+    detectedAt: Date.now()
+  };
+
+  if (enriched.formats.length === 0 && !enriched.isDrm) return;
+
+  // Sort formats highest quality first, audio-only last
+  enriched.formats.sort(
+    (a, b) => qualityRank(b.height, b.bandwidth, b.hasVideo !== false) - qualityRank(a.height, a.bandwidth, a.hasVideo !== false)
+  );
+
+  // Merge by dedupKey or platform group key (e.g. youtube_<videoId>)
+  const existingIdx = items.findIndex((x) => x.dedupKey === enriched.dedupKey);
+  if (existingIdx !== -1) {
+    const prev = items[existingIdx];
+    const mergedFormats = [...prev.formats];
+    for (const fmt of enriched.formats) {
+      const idx = mergedFormats.findIndex(
+        (f) => f.url === fmt.url || (f.label === fmt.label && f.ext === fmt.ext && f.hasVideo === fmt.hasVideo)
+      );
+      if (idx === -1) {
+        mergedFormats.push(fmt);
+      } else if ((fmt.sizeBytes || 0) > (mergedFormats[idx].sizeBytes || 0) || (fmt.audioUrl && !mergedFormats[idx].audioUrl)) {
+        mergedFormats[idx] = { ...mergedFormats[idx], ...fmt };
+      }
+    }
+    mergedFormats.sort(
+      (a, b) => qualityRank(b.height, b.bandwidth, b.hasVideo !== false) - qualityRank(a.height, a.bandwidth, a.hasVideo !== false)
+    );
+
+    const mergedSubs = [...(prev.subtitles || [])];
+    for (const s of enriched.subtitles || []) {
+      if (!mergedSubs.some((x) => x.url === s.url)) mergedSubs.push(s);
+    }
+
+    items[existingIdx] = {
+      ...prev,
+      title: enriched.title && enriched.title !== 'Video' ? enriched.title : prev.title,
+      thumbnail: enriched.thumbnail || prev.thumbnail,
+      duration: enriched.duration || prev.duration,
+      isDrm: prev.isDrm || enriched.isDrm,
+      headers: { ...prev.headers, ...enriched.headers },
+      formats: mergedFormats,
+      subtitles: mergedSubs,
+      detectedAt: Date.now()
+    };
+  } else {
+    // Keep at most 15 detected videos per tab (newest first)
+    items.unshift(enriched);
+    if (items.length > 15) items.length = 15;
+  }
+
+  await setTabMedia(tabId, items);
+}
+
+// Track split Meta (fbcdn/cdninstagram) & YouTube (googlevideo) video/audio pairs per tab
+async function handleSplitPlatformStream(tabId, url, contentType, contentLength, headers) {
+  const cleanUrl = stripByteRangeParams(url);
+  const u = new URL(url);
+  const host = u.hostname.toLowerCase();
+  const isMeta = host.includes('fbcdn.net') || host.includes('cdninstagram.com');
+  const isYoutube = host.includes('googlevideo.com');
+  if (!isMeta && !isYoutube) return false;
+
+  const mimeParam = (u.searchParams.get('mime') || contentType || '').toLowerCase();
+  const isAudio = mimeParam.startsWith('audio/') || url.includes('mime=audio') || url.includes('_audio');
+  const isVideo = mimeParam.startsWith('video/') || url.includes('mime=video') || (!isAudio && contentType.startsWith('video/'));
+  if (!isAudio && !isVideo) return false;
+
+  const pairKey = isYoutube
+    ? `split_yt_${tabId}`
+    : `split_meta_${tabId}`;
+  const res = await chrome.storage.session.get(pairKey);
+  const state = res[pairKey] || { videos: [], audios: [] };
+
+  if (isAudio) {
+    if (!state.audios.some((a) => a.url === cleanUrl)) {
+      state.audios.unshift({
+        url: cleanUrl,
+        mime: mimeParam,
+        ext: mimeParam.includes('webm') ? 'webm' : 'm4a',
+        sizeBytes: contentLength || 0
+      });
+      if (state.audios.length > 4) state.audios.length = 4;
+    }
+  } else if (isVideo) {
+    // Ignore tiny initialization/preview fragments
+    if (contentLength > 0 && contentLength < 60 * 1024 && !url.includes('bytestart') && !url.includes('range=')) {
+      return true;
+    }
+    const itag = u.searchParams.get('itag') || '';
+    const height = inferHeightFromItagOrUrl(itag, url);
+    if (!state.videos.some((v) => v.url === cleanUrl)) {
+      state.videos.unshift({
+        url: cleanUrl,
+        mime: mimeParam,
+        height,
+        label: height ? resolutionToLabel(height) : 'HD',
+        ext: mimeParam.includes('webm') ? 'webm' : 'mp4',
+        sizeBytes: contentLength || 0
+      });
+      if (state.videos.length > 8) state.videos.length = 8;
+    }
+  }
+
+  await chrome.storage.session.set({ [pairKey]: state });
+
+  // Only surface once we have at least one video track (pair with latest audio track if present)
+  if (state.videos.length > 0) {
+    const bestAudio = state.audios[0] || null;
+    const formats = state.videos.map((v) => ({
+      id: createId('fmt'),
+      url: v.url,
+      audioUrl: bestAudio ? bestAudio.url : null,
+      height: v.height,
+      label: v.label,
+      ext: 'mp4',
+      protocol: bestAudio ? 'split' : 'direct',
+      hasVideo: true,
+      hasAudio: true,
+      sizeBytes: v.sizeBytes || 0
+    }));
+
+    if (bestAudio) {
+      formats.push({
+        id: createId('fmt'),
+        url: bestAudio.url,
+        audioUrl: null,
+        height: 0,
+        label: 'Audio',
+        ext: bestAudio.ext,
+        protocol: 'direct',
+        hasVideo: false,
+        hasAudio: true,
+        sizeBytes: bestAudio.sizeBytes || 0
+      });
+    }
+
+    await upsertTabMedia(tabId, {
+      dedupKey: isYoutube ? `platform_youtube_sniff_${tabId}` : `platform_meta_sniff_${tabId}`,
+      sourceUrl: cleanUrl,
+      host: isYoutube ? 'youtube.com' : (host.includes('instagram') ? 'instagram.com' : 'facebook.com'),
+      protocol: bestAudio ? 'split' : 'direct',
+      headers,
+      formats
+    });
+  }
+
+  return true;
+}
+
+function inferHeightFromItagOrUrl(itag, url) {
+  const itagMap = {
+    '18': 360, '22': 720, '133': 240, '134': 360, '135': 480, '136': 720, '137': 1080,
+    '160': 144, '242': 240, '243': 360, '244': 480, '247': 720, '248': 1080,
+    '271': 1440, '298': 720, '299': 1080, '302': 720, '303': 1080, '308': 1440,
+    '313': 2160, '315': 2160, '394': 144, '395': 240, '396': 360, '397': 480,
+    '398': 720, '399': 1080, '400': 1440, '401': 2160
+  };
+  if (itag && itagMap[itag]) return itagMap[itag];
+  const m = /(?:^|[_x/-])(2160|1440|1080|720|540|480|360|240)p?(?:[_./&-]|$)/i.exec(url);
+  return m ? parseInt(m[1], 10) : 0;
+}
+
+async function processDetectedResponse(details) {
+  const { tabId, url, responseHeaders, statusCode, requestId } = details;
+  if (tabId == null || tabId < 0) return;
+  if (statusCode && (statusCode < 200 || statusCode >= 400)) return;
+  if (isIgnoredMediaUrl(url)) return;
+
+  const contentType = getHeader(responseHeaders, 'content-type').toLowerCase();
+  const contentLength = parseInt(getHeader(responseHeaders, 'content-length') || '0', 10) || 0;
+  const reqHeaders = requestHeadersCache.get(requestId) || {};
+  requestHeadersCache.delete(requestId);
+
+  // Pull fallback referer from tab URL if not explicitly captured
+  let headers = { ...reqHeaders };
+  if (!headers.referer) {
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      if (tab?.url && tab.url.startsWith('http')) {
+        headers.referer = tab.url;
+        headers.origin = new URL(tab.url).origin;
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const lowerUrl = url.toLowerCase();
+  const pathname = (() => {
+    try { return new URL(url).pathname.toLowerCase(); } catch { return lowerUrl; }
+  })();
+
+  // 1. HLS (.m3u8) detection (Anime, Unofficial streaming sites, X/Twitter, Vimeo, etc.)
+  const isHls =
+    contentType.includes('mpegurl') ||
+    pathname.endsWith('.m3u8') ||
+    lowerUrl.includes('.m3u8?');
+
+  if (isHls) {
+    const manifestText = await fetchManifestText(url, headers);
+    if (!manifestText || !manifestText.includes('#EXTM3U')) return;
+
+    const parsed = parseHlsManifest(manifestText, url);
+    if (parsed.isMaster && parsed.variants.length > 0) {
+      const formats = [
+        ...parsed.variants.map((v) => ({
+          id: createId('fmt'),
+          ...v
+        })),
+        ...parsed.audioTracks.map((a) => ({
+          id: createId('fmt'),
+          ...a
+        }))
+      ];
+      await upsertTabMedia(tabId, {
+        dedupKey: normalizeDedupKey(url, 'hls_master'),
+        sourceUrl: url,
+        protocol: 'hls',
+        headers,
+        formats,
+        subtitles: parsed.subtitles
+      });
+    } else if (!parsed.isMaster && parsed.segments.length >= 2) {
+      // Media playlist — avoid cluttering if we already captured a master playlist from the same host with variants
+      const existing = await getTabMedia(tabId);
+      const alreadyHasMaster = existing.some(
+        (m) => m.protocol === 'hls' && m.formats.some((f) => f.url === url)
+      );
+      if (alreadyHasMaster) return;
+
+      const height = inferHeightFromItagOrUrl('', url);
+      await upsertTabMedia(tabId, {
+        dedupKey: normalizeDedupKey(url, 'hls_media'),
+        sourceUrl: url,
+        protocol: 'hls',
+        duration: parsed.duration || 0,
+        headers,
+        formats: [{
+          id: createId('fmt'),
+          url,
+          height,
+          label: height ? resolutionToLabel(height) : 'HLS Stream',
+          ext: 'mp4',
+          protocol: 'hls',
+          hasVideo: true,
+          hasAudio: true,
+          segmentCount: parsed.segments.length
+        }]
+      });
+    }
+    return;
+  }
+
+  // 2. DASH (.mpd) detection (Reddit, Vimeo, streaming embeds)
+  const isDash =
+    contentType.includes('dash+xml') ||
+    pathname.endsWith('.mpd') ||
+    lowerUrl.includes('.mpd?');
+
+  if (isDash) {
+    const xmlText = await fetchManifestText(url, headers);
+    if (!xmlText || !xmlText.includes('<MPD')) return;
+
+    const parsed = parseDashManifest(xmlText, url);
+    if (parsed.formats.length > 0) {
+      await upsertTabMedia(tabId, {
+        dedupKey: normalizeDedupKey(url, 'dash'),
+        sourceUrl: url,
+        protocol: 'dash',
+        duration: parsed.duration || 0,
+        headers,
+        formats: parsed.formats.map((f) => ({ id: createId('fmt'), ...f }))
+      });
+    }
+    return;
+  }
+
+  // 3. Split platform streams (Meta fbcdn / cdninstagram & YouTube googlevideo fallback)
+  const handledSplit = await handleSplitPlatformStream(tabId, url, contentType, contentLength, headers);
+  if (handledSplit) return;
+
+  // 4. Direct progressive MP4 / WebM / MKV video files
+  const isDirectVideo =
+    (contentType.startsWith('video/') && !contentType.includes('mp2t')) ||
+    pathname.endsWith('.mp4') ||
+    pathname.endsWith('.webm') ||
+    pathname.endsWith('.mkv') ||
+    pathname.endsWith('.m4v');
+
+  if (isDirectVideo) {
+    // Ignore tiny video segments (.m4s, tiny preview loops, ads)
+    if (pathname.endsWith('.m4s') || pathname.endsWith('.ts')) return;
+    const settings = await getSettings();
+    const minBytes = settings.minSizeBytes || DEFAULT_SETTINGS.minSizeBytes;
+    if (contentLength > 0 && contentLength < minBytes) return;
+
+    const ext = guessExtFromContentType(contentType, url);
+    const height = inferHeightFromItagOrUrl('', url);
+    await upsertTabMedia(tabId, {
+      dedupKey: normalizeDedupKey(url, 'direct'),
+      sourceUrl: url,
+      protocol: 'direct',
+      headers,
+      formats: [{
+        id: createId('fmt'),
+        url,
+        height,
+        label: height ? resolutionToLabel(height) : ext.toUpperCase(),
+        ext,
+        protocol: 'direct',
+        hasVideo: true,
+        hasAudio: true,
+        sizeBytes: contentLength
+      }]
+    });
+  }
+}
+
+export function initSniffer() {
+  chrome.webRequest.onSendHeaders.addListener(
+    (details) => {
+      if (details.tabId < 0) return;
+      const referer = getHeader(details.requestHeaders, 'referer');
+      const origin = getHeader(details.requestHeaders, 'origin');
+      if (referer || origin) {
+        rememberRequestHeaders(details.requestId, { referer, origin });
+      }
+    },
+    { urls: ['<all_urls>'] },
+    ['requestHeaders', 'extraHeaders']
+  );
+
+  chrome.webRequest.onHeadersReceived.addListener(
+    (details) => {
+      processDetectedResponse(details).catch(() => {});
+    },
+    { urls: ['<all_urls>'] },
+    ['responseHeaders']
+  );
+
+  // Clear per-tab media when tab closes or navigates to a brand-new page URL
+  chrome.tabs.onRemoved.addListener((tabId) => {
+    clearTabMedia(tabId).catch(() => {});
+    chrome.storage.session.remove([`split_yt_${tabId}`, `split_meta_${tabId}`]).catch(() => {});
+  });
+
+  chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
+    if (changeInfo.status === 'loading' && changeInfo.url) {
+      const meta = await getTabMeta(tabId);
+      if (meta.pageUrl && meta.pageUrl !== changeInfo.url) {
+        await clearTabMedia(tabId);
+        await chrome.storage.session.remove([`split_yt_${tabId}`, `split_meta_${tabId}`]);
+      }
+      await setTabMeta(tabId, { pageUrl: changeInfo.url });
+    }
+  });
+}

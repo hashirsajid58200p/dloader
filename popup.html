@@ -1,453 +1,141 @@
 <!DOCTYPE html>
 <html class="dark" lang="en">
 <head>
-  <meta charset="utf-8"/>
-  <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
-  <title>VidMark</title>
-  <!-- Material Symbols for Icons -->
-  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet"/>
-  <!-- Inter Font -->
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap" rel="stylesheet"/>
-  <!-- Compiled Stylesheet (contains Tailwind + custom design rules) -->
-  <link href="styles.css" rel="stylesheet"/>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dloader</title>
+  <link rel="stylesheet" href="styles.css" />
 </head>
-<body class="bg-background text-on-background font-body-md text-body-md w-[350px] h-[540px] relative flex flex-col overflow-hidden antialiased selection:bg-primary-container selection:text-on-primary-container">
-  
-  <!-- App Wrapper to Fake Strict 16px Rounded Corners and Dark Base Background -->
-  <div class="app-wrapper">
+<body class="bg-bg text-ink font-sans text-[13px] leading-[18px] antialiased w-[368px] h-[540px] flex flex-col overflow-hidden">
 
-    <!-- ================================================================= -->
-    <!-- 1. ACTIVE STATE CONTAINER                                         -->
-    <!-- Shown when a video is found on the active page                    -->
-    <!-- ================================================================= -->
-    <div id="active-state" class="w-full h-full flex flex-col" style="display: none;">
-      <header class="bg-surface text-primary flex justify-between items-center px-md py-sm w-full border-b border-outline-variant z-10 shrink-0">
-        <div class="font-headline-md text-headline-md-mobile font-bold text-primary dark:text-primary flex items-center gap-2">
-          <img src="icons/light.png" class="logo-img w-6 h-6 shrink-0" alt="VidMark Logo" draggable="false"/>
-          VidMark
-        </div>
-        <div class="flex items-center gap-gutter text-on-surface-variant">
-          <button id="active-settings-btn" class="hover:bg-surface-container-highest transition-colors duration-200 p-1 rounded-full active:scale-95 transition-transform flex items-center justify-center" aria-label="Settings">
-            <span class="material-symbols-outlined text-[20px]">settings</span>
-          </button>
-          <button id="active-help-btn" class="hover:bg-surface-container-highest transition-colors duration-200 p-1 rounded-full active:scale-95 transition-transform flex items-center justify-center" aria-label="Help">
-            <span class="material-symbols-outlined text-[20px]">help</span>
-          </button>
-        </div>
-      </header>
-
-      <!-- Main Content Canvas -->
-      <main class="flex-1 flex flex-col relative overflow-hidden">
-        
-        <!-- Bookmarks View -->
-        <div id="active-bookmarks-view" class="w-full flex flex-col flex-1 overflow-hidden">
-          <!-- Video Info Card -->
-          <div class="m-md bg-surface-container p-gutter rounded-[16px] border border-outline-variant video-border transition-colors duration-500 video-card flex gap-gutter items-center shrink-0">
-            <div id="video-thumbnail-container" class="relative w-20 h-14 bg-surface-variant rounded-lg overflow-hidden shrink-0 cursor-pointer">
-              <img id="video-thumbnail" class="w-full h-full object-cover" src="icons/light.png" alt="Video Thumbnail" onerror="this.onerror=null; this.src='icons/light.png';" draggable="false"/>
-              <div class="play-overlay absolute inset-0 bg-black/40 flex items-center justify-center opacity-0 transition-opacity duration-300">
-                <span class="material-symbols-outlined text-white" style="font-variation-settings: 'FILL' 1;">play_arrow</span>
-              </div>
-            </div>
-            <div class="flex-1 min-w-0">
-              <div id="video-title-container" class="w-full overflow-hidden whitespace-nowrap">
-                <span id="video-title" class="font-body-md text-body-md text-on-surface font-semibold inline-block">Advanced Python Tutorial</span>
-              </div>
-              <p id="video-time" class="font-label-sm text-label-sm text-on-surface-variant mt-xs">00:00</p>
-            </div>
-          </div>
-
-          <!-- Primary Action Button -->
-          <div class="px-md pb-md shrink-0">
-            <button id="save-timestamp" class="w-full bg-primary-container text-on-primary-container font-body-md text-body-md font-semibold rounded-lg py-[10px] px-md flex items-center justify-center gap-2 shadow-[0_4px_20px_rgba(var(--color-primary-container-rgb),0.3)] hover:bg-primary transition-colors active:scale-[0.98]">
-              <span class="material-symbols-outlined text-[20px]">add</span>
-              Save Current Timestamp
-            </button>
-          </div>
-
-          <!-- Bookmark List -->
-          <div id="bookmarks-list" class="flex-1 overflow-y-auto custom-scrollbar px-md gap-xs pb-[72px]">
-            <!-- Injected dynamically -->
-          </div>
-        </div>
-
-        <!-- History View -->
-        <div id="active-history-view" class="flex-1 flex flex-col p-md min-h-[300px]" style="display: none;">
-          <!-- Injected dynamically -->
-        </div>
-
-        <!-- Settings View -->
-        <div id="active-settings-view" class="flex-1 flex flex-col p-md text-left min-h-[300px] overflow-hidden" style="display: none;">
-          <h3 class="font-headline-md text-headline-md-mobile text-on-surface font-semibold mb-sm tracking-tight shrink-0">Settings</h3>
-          
-          <div class="flex flex-col gap-sm flex-1 overflow-y-auto custom-scrollbar pb-[72px]">
-            <!-- Keyboard Shortcuts Config -->
-            <div class="flex flex-col gap-xs p-sm bg-surface-container rounded-lg border border-outline-variant">
-              <span class="font-body-md text-on-surface font-semibold">Keyboard Shortcuts</span>
-              <p class="text-[12px] text-on-surface-variant leading-relaxed mb-sm">Customize hotkeys (like <code class="bg-surface-variant px-1 rounded text-primary">Ctrl+Shift+K</code>) for bookmarking.</p>
-              <button id="active-shortcuts-btn" class="w-full bg-primary-container text-on-primary-container font-semibold rounded-lg py-sm text-body-md hover:bg-primary transition-colors flex items-center justify-center gap-1 active:scale-95">
-                <span class="material-symbols-outlined text-[18px]">open_in_new</span>
-                Configure Shortcuts
-              </button>
-            </div>
-
-            <!-- Theme Color Selector -->
-            <div class="flex flex-col gap-xs p-sm bg-surface-container rounded-lg border border-outline-variant">
-              <span class="font-body-md text-on-surface font-semibold">Theme Accent Color</span>
-              <p class="text-[12px] text-on-surface-variant leading-relaxed mb-sm">Select a color variation to customize the extension style.</p>
-              <div class="flex items-center gap-sm justify-start select-none">
-                <button data-theme="cyan" class="theme-dot w-6 h-6 rounded-full bg-[#00d1ff] border-2 border-white ring-2 ring-primary-container ring-offset-2 ring-offset-surface-container transition-transform hover:scale-110" aria-label="Cyan theme"></button>
-                <button data-theme="red" class="theme-dot w-6 h-6 rounded-full bg-[#ff5449] border-2 border-transparent hover:scale-110 transition-transform" aria-label="Red theme"></button>
-                <button data-theme="orange" class="theme-dot w-6 h-6 rounded-full bg-[#ff9f0a] border-2 border-transparent hover:scale-110 transition-transform" aria-label="Orange theme"></button>
-                <button data-theme="green" class="theme-dot w-6 h-6 rounded-full bg-[#30d158] border-2 border-transparent hover:scale-110 transition-transform" aria-label="Green theme"></button>
-                <button data-theme="purple" class="theme-dot w-6 h-6 rounded-full bg-[#bf5af2] border-2 border-transparent hover:scale-110 transition-transform" aria-label="Purple theme"></button>
-              </div>
-            </div>
-
-            <!-- Theme Mode Selector -->
-            <div class="flex items-center justify-between p-sm bg-surface-container rounded-lg border border-outline-variant">
-              <div class="flex flex-col gap-xs pr-sm">
-                <span class="font-body-md text-on-surface font-semibold">Dark Theme</span>
-                <p class="text-[12px] text-on-surface-variant leading-relaxed">Toggle between dark and light modes.</p>
-              </div>
-              <button class="theme-mode-btn relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-300 focus:outline-none bg-primary" aria-label="Toggle theme mode">
-                <span class="inline-block h-4 w-4 transform rounded-full bg-white transition-transform duration-300 translate-x-6"></span>
-              </button>
-            </div>
-          </div>
-
-          <!-- Credits Line -->
-          <footer class="py-sm flex items-center justify-center gap-1 text-on-surface-variant text-[12px] shrink-0 mt-auto">
-            <span>Made with</span>
-            <span class="material-symbols-outlined text-[14px] text-error" style="font-variation-settings: 'FILL' 1;">favorite</span>
-            <span>by Hashir Sajid</span>
-          </footer>
-        </div>
-
-        <!-- Help View -->
-        <div id="active-help-view" class="flex-1 flex flex-col p-md text-left min-h-[300px] overflow-hidden" style="display: none;">
-          <h3 class="font-headline-md text-headline-md-mobile text-on-surface font-semibold mb-sm tracking-tight flex items-center gap-xs shrink-0">
-            <span class="material-symbols-outlined text-[22px] text-primary" style="font-variation-settings: 'FILL' 1;">help</span>
-            Help & Support
-          </h3>
-          
-          <div class="flex flex-col gap-sm flex-1 overflow-y-auto custom-scrollbar">
-            <!-- How to Use Card -->
-            <div class="flex flex-col gap-xs p-sm bg-surface-container rounded-lg border border-outline-variant">
-              <span class="font-body-md text-on-surface font-semibold flex items-center gap-1.5">
-                <span class="material-symbols-outlined text-[18px] text-primary" style="font-variation-settings: 'FILL' 1;">play_circle</span>
-                How to Use
-              </span>
-              <ul class="text-[12px] text-on-surface-variant list-disc pl-[18px] space-y-1 mt-xs">
-                <li>Navigate to any video page (like YouTube).</li>
-                <li>Create a bookmark using the popup button or hotkey.</li>
-                <li>Add notes, jump to timestamps, or delete them anytime!</li>
-              </ul>
-            </div>
-
-            <!-- Hotkeys Card -->
-            <div class="flex flex-col gap-xs p-sm bg-surface-container rounded-lg border border-outline-variant">
-              <span class="font-body-md text-on-surface font-semibold flex items-center gap-1.5">
-                <span class="material-symbols-outlined text-[18px] text-primary" style="font-variation-settings: 'FILL' 1;">keyboard</span>
-                Default Hotkey
-              </span>
-              <p class="text-[12px] text-on-surface-variant leading-relaxed mt-xs">
-                Press <kbd class="bg-surface-variant px-1.5 py-0.5 rounded font-mono border border-outline-variant text-primary font-semibold text-[11px]">Ctrl + Shift + K</kbd> to save the current timestamp instantly.
-              </p>
-            </div>
-
-            <!-- Compatibility Card -->
-            <div class="flex flex-col gap-xs p-sm bg-surface-container rounded-lg border border-outline-variant">
-              <span class="font-body-md text-on-surface font-semibold flex items-center gap-1.5">
-                <span class="material-symbols-outlined text-[18px] text-primary" style="font-variation-settings: 'FILL' 1;">check_circle</span>
-                Compatibility
-              </span>
-              <p class="text-[12px] text-on-surface-variant leading-relaxed mt-xs">
-                Works out of the box on <strong>YouTube</strong>, <strong>Vimeo</strong>, <strong>DPlayer</strong>, and almost any standard HTML5 video player.
-              </p>
-            </div>
-
-            <!-- Support Card -->
-            <div class="flex flex-col gap-xs p-sm bg-surface-container rounded-lg border border-outline-variant">
-              <span class="font-body-md text-on-surface font-semibold flex items-center gap-1.5">
-                <span class="material-symbols-outlined text-[18px] text-primary" style="font-variation-settings: 'FILL' 1;">star</span>
-                Support the Project
-              </span>
-              <p class="text-[12px] text-on-surface-variant leading-relaxed mt-xs">
-                If you find VidMark helpful, please consider starring the repository on GitHub to give it a boost!
-              </p>
-              <button class="github-star-btn mt-xs w-full bg-primary-container text-on-primary-container font-semibold rounded-lg py-xs text-body-md hover:bg-primary transition-colors flex items-center justify-center gap-1.5 active:scale-95">
-                <span class="material-symbols-outlined text-[18px]">star</span>
-                Star on GitHub
-              </button>
-            </div>
-
-            <!-- Feedback Card -->
-            <div class="flex flex-col gap-xs p-sm bg-surface-container rounded-lg border border-outline-variant">
-              <span class="font-body-md text-on-surface font-semibold flex items-center gap-1.5">
-                <span class="material-symbols-outlined text-[18px] text-primary" style="font-variation-settings: 'FILL' 1;">rate_review</span>
-                Feedback & Suggestions
-              </span>
-              <p class="text-[12px] text-on-surface-variant leading-relaxed mt-xs">
-                Have suggestions or found a bug? Write them below to help improve the extension:
-              </p>
-              <textarea class="feedback-input mt-xs w-full bg-surface-container-low border border-outline-variant text-on-surface rounded-lg p-sm outline-none font-body-md text-[12px] h-[60px] resize-none focus:border-primary transition-colors" placeholder="Write your suggestions or feedback here..."></textarea>
-              <button class="submit-feedback-btn mt-xs w-full bg-primary-container text-on-primary-container font-semibold rounded-lg py-xs text-body-md hover:bg-primary transition-colors flex items-center justify-center gap-1.5 active:scale-95">
-                <span class="material-symbols-outlined text-[18px]">send</span>
-                Submit Feedback
-              </button>
-            </div>
-            <!-- Bottom navigation spacer to prevent clipping under footer -->
-            <div class="h-[72px] shrink-0"></div>
-          </div>
-        </div>
-
-      </main>
-
-      <!-- BottomNavBar (Integrated from active.html) -->
-      <nav class="absolute bottom-0 w-full z-10 flex justify-around items-center py-xs px-md bg-surface-container border-t border-outline-variant shadow-md">
-        <button id="active-bookmarks-tab" class="flex flex-col items-center justify-center text-primary font-bold active:scale-90 hover:text-primary-fixed-dim transition-all w-[96px] h-[48px] gap-1">
-          <span class="material-symbols-outlined text-[24px]" style="font-variation-settings: 'FILL' 1;">bookmark</span>
-          <span class="font-label-sm text-label-sm">Bookmarks</span>
-        </button>
-        <button id="active-history-tab" class="flex flex-col items-center justify-center text-on-surface-variant active:scale-90 hover:text-primary-fixed-dim transition-all w-[96px] h-[48px] gap-1">
-          <span class="material-symbols-outlined text-[24px]">history</span>
-          <span class="font-label-sm text-label-sm">History</span>
-        </button>
-      </nav>
+  <!-- Top Header -->
+  <header class="h-[48px] px-4 bg-surface border-b border-line flex items-center justify-between shrink-0">
+    <div class="flex items-center gap-2 min-w-0">
+      <button id="back-btn" type="button" class="hidden w-7 h-7 -ml-1 rounded-md items-center justify-center text-ink-secondary hover:bg-raised hover:text-ink transition-colors" aria-label="Back">
+        <span class="icon-[lucide--arrow-left] w-4 h-4"></span>
+      </button>
+      <img id="header-logo" src="images/logo.png" alt="Dloader" class="w-6 h-6 rounded-[6px] shrink-0" />
+      <span id="header-title" class="text-[15px] font-semibold tracking-[-0.01em] text-ink truncate">Dloader</span>
     </div>
 
-    <!-- ================================================================= -->
-    <!-- 2. EMPTY STATE CONTAINER                                          -->
-    <!-- Shown when no active tab video is detected                       -->
-    <!-- ================================================================= -->
-    <div id="empty-state" class="w-full h-full flex flex-col relative" style="display: none;">
-      <!-- TopNavBar (Integrated from empty.html) -->
-      <header class="bg-surface w-full border-b border-outline-variant flex justify-between items-center px-md py-sm shrink-0">
-        <div class="font-headline-md text-headline-md-mobile font-bold text-primary dark:text-primary flex items-center gap-2">
-          <img src="icons/light.png" class="logo-img w-6 h-6 shrink-0" alt="VidMark Logo" draggable="false"/>
-          VidMark
-        </div>
-        <div class="flex items-center gap-sm">
-          <button id="empty-settings-btn" class="text-on-surface-variant hover:bg-surface-container-highest transition-colors duration-200 active:scale-95 transition-transform p-xs rounded-full flex items-center justify-center" aria-label="Settings">
-            <span class="material-symbols-outlined" style="font-variation-settings: 'FILL' 0;">settings</span>
-          </button>
-          <button id="empty-help-btn" class="text-on-surface-variant hover:bg-surface-container-highest transition-colors duration-200 active:scale-95 transition-transform p-xs rounded-full flex items-center justify-center" aria-label="Help">
-            <span class="material-symbols-outlined" style="font-variation-settings: 'FILL' 0;">help</span>
-          </button>
-        </div>
-      </header>
-
-      <!-- Main Content Canvas (Empty State) -->
-      <main class="flex-1 flex flex-col p-md relative overflow-hidden">
-        <div class="ambient-glow"></div>
-        
-        <!-- Bookmarks View -->
-        <div id="empty-bookmarks-view" class="w-full flex-1 flex flex-col items-center justify-start pt-[40px]">
-          <!-- Dynamic Illustration -->
-          <div class="w-44 h-44 mb-sm relative flex items-center justify-center z-10 shrink-0">
-            <img id="empty-state-illustration" class="object-contain w-full h-full drop-shadow-[0_4px_20px_rgba(var(--color-primary-container-rgb),0.25)]" src="images/cyan.png" alt="Theme Illustration" draggable="false"/>
-          </div>
-          
-          <!-- Typography Content -->
-          <div class="flex flex-col items-center text-center z-10 mb-md max-w-[280px]">
-            <h1 class="font-headline-lg-mobile text-headline-lg-mobile text-on-surface mb-sm tracking-tight">Ready to Mark?</h1>
-            <p class="font-body-md text-body-md text-on-surface-variant leading-relaxed">Play a video to start bookmarking!</p>
-          </div>
-          
-          <!-- Action Button (Disabled) -->
-          <button class="z-10 bg-surface-variant text-on-surface-variant px-lg py-sm rounded-lg font-label-sm text-label-sm flex items-center gap-sm opacity-50 cursor-not-allowed border border-white/5 w-full justify-center max-w-[280px]" disabled>
-            <span class="material-symbols-outlined text-[18px]">add</span>
-            Add Current Timestamp
-          </button>
-        </div>
-
-        <!-- History View -->
-        <div id="empty-history-view" class="w-full flex-1 flex flex-col p-md min-h-[300px]" style="display: none;">
-          <!-- Injected dynamically -->
-        </div>
-
-        <!-- Settings View -->
-        <div id="empty-settings-view" class="w-full flex-1 flex flex-col p-md text-left relative z-10 overflow-hidden" style="display: none;">
-          <h3 class="font-headline-md text-on-surface font-semibold mb-sm tracking-tight shrink-0">Settings</h3>
-          
-          <div class="flex flex-col gap-sm flex-1 overflow-y-auto custom-scrollbar pb-[72px]">
-            <!-- Keyboard Shortcuts Config -->
-            <div class="flex flex-col gap-xs p-sm bg-surface-container rounded-lg border border-outline-variant">
-              <span class="font-body-md text-on-surface font-semibold">Keyboard Shortcuts</span>
-              <p class="text-[12px] text-on-surface-variant leading-relaxed mb-sm">Customize hotkeys (like <code class="bg-surface-variant px-1 rounded text-primary">Ctrl+Shift+K</code>) for bookmarking.</p>
-              <button id="empty-shortcuts-btn" class="w-full bg-primary-container text-on-primary-container font-semibold rounded-lg py-sm text-body-md hover:bg-primary transition-colors flex items-center justify-center gap-1 active:scale-95">
-                <span class="material-symbols-outlined text-[18px]">open_in_new</span>
-                Configure Shortcuts
-              </button>
-            </div>
-
-            <!-- Theme Color Selector -->
-            <div class="flex flex-col gap-xs p-sm bg-surface-container rounded-lg border border-outline-variant">
-              <span class="font-body-md text-on-surface font-semibold">Theme Accent Color</span>
-              <p class="text-[12px] text-on-surface-variant leading-relaxed mb-sm">Select a color variation to customize the extension style.</p>
-              <div class="flex items-center gap-sm justify-start select-none">
-                <button data-theme="cyan" class="theme-dot w-6 h-6 rounded-full bg-[#00d1ff] border-2 border-white ring-2 ring-primary-container ring-offset-2 ring-offset-surface-container transition-transform hover:scale-110" aria-label="Cyan theme"></button>
-                <button data-theme="red" class="theme-dot w-6 h-6 rounded-full bg-[#ff5449] border-2 border-transparent hover:scale-110 transition-transform" aria-label="Red theme"></button>
-                <button data-theme="orange" class="theme-dot w-6 h-6 rounded-full bg-[#ff9f0a] border-2 border-transparent hover:scale-110 transition-transform" aria-label="Orange theme"></button>
-                <button data-theme="green" class="theme-dot w-6 h-6 rounded-full bg-[#30d158] border-2 border-transparent hover:scale-110 transition-transform" aria-label="Green theme"></button>
-                <button data-theme="purple" class="theme-dot w-6 h-6 rounded-full bg-[#bf5af2] border-2 border-transparent hover:scale-110 transition-transform" aria-label="Purple theme"></button>
-              </div>
-            </div>
-
-            <!-- Theme Mode Selector -->
-            <div class="flex items-center justify-between p-sm bg-surface-container rounded-lg border border-outline-variant">
-              <div class="flex flex-col gap-xs pr-sm">
-                <span class="font-body-md text-on-surface font-semibold">Dark Theme</span>
-                <p class="text-[12px] text-on-surface-variant leading-relaxed">Toggle between dark and light modes.</p>
-              </div>
-              <button class="theme-mode-btn relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-300 focus:outline-none bg-primary" aria-label="Toggle theme mode">
-                <span class="inline-block h-4 w-4 transform rounded-full bg-white transition-transform duration-300 translate-x-6"></span>
-              </button>
-            </div>
-          </div>
-
-          <!-- Credits Line -->
-          <footer class="py-sm flex items-center justify-center gap-1 text-on-surface-variant text-[12px] shrink-0 mt-auto">
-            <span>Made with</span>
-            <span class="material-symbols-outlined text-[14px] text-error" style="font-variation-settings: 'FILL' 1;">favorite</span>
-            <span>by Hashir Sajid</span>
-          </footer>
-        </div>
-
-        <!-- Help View -->
-        <div id="empty-help-view" class="w-full flex-1 flex flex-col p-md text-left relative z-10 overflow-hidden" style="display: none;">
-          <h3 class="font-headline-md text-headline-md-mobile text-on-surface font-semibold mb-sm tracking-tight flex items-center gap-xs shrink-0">
-            <span class="material-symbols-outlined text-[22px] text-primary" style="font-variation-settings: 'FILL' 1;">help</span>
-            Help & Support
-          </h3>
-          
-          <div class="flex flex-col gap-sm flex-1 overflow-y-auto custom-scrollbar">
-            <!-- How to Use Card -->
-            <div class="flex flex-col gap-xs p-sm bg-surface-container rounded-lg border border-outline-variant">
-              <span class="font-body-md text-on-surface font-semibold flex items-center gap-1.5">
-                <span class="material-symbols-outlined text-[18px] text-primary" style="font-variation-settings: 'FILL' 1;">play_circle</span>
-                How to Use
-              </span>
-              <ul class="text-[12px] text-on-surface-variant list-disc pl-[18px] space-y-1 mt-xs">
-                <li>Navigate to any video page (like YouTube).</li>
-                <li>Create a bookmark using the popup button or hotkey.</li>
-                <li>Add notes, jump to timestamps, or delete them anytime!</li>
-              </ul>
-            </div>
-
-            <!-- Hotkeys Card -->
-            <div class="flex flex-col gap-xs p-sm bg-surface-container rounded-lg border border-outline-variant">
-              <span class="font-body-md text-on-surface font-semibold flex items-center gap-1.5">
-                <span class="material-symbols-outlined text-[18px] text-primary" style="font-variation-settings: 'FILL' 1;">keyboard</span>
-                Default Hotkey
-              </span>
-              <p class="text-[12px] text-on-surface-variant leading-relaxed mt-xs">
-                Press <kbd class="bg-surface-variant px-1.5 py-0.5 rounded font-mono border border-outline-variant text-primary font-semibold text-[11px]">Ctrl + Shift + K</kbd> to save the current timestamp instantly.
-              </p>
-            </div>
-
-            <!-- Compatibility Card -->
-            <div class="flex flex-col gap-xs p-sm bg-surface-container rounded-lg border border-outline-variant">
-              <span class="font-body-md text-on-surface font-semibold flex items-center gap-1.5">
-                <span class="material-symbols-outlined text-[18px] text-primary" style="font-variation-settings: 'FILL' 1;">check_circle</span>
-                Compatibility
-              </span>
-              <p class="text-[12px] text-on-surface-variant leading-relaxed mt-xs">
-                Works out of the box on <strong>YouTube</strong>, <strong>Vimeo</strong>, <strong>DPlayer</strong>, and almost any standard HTML5 video player.
-              </p>
-            </div>
-
-            <!-- Support Card -->
-            <div class="flex flex-col gap-xs p-sm bg-surface-container rounded-lg border border-outline-variant">
-              <span class="font-body-md text-on-surface font-semibold flex items-center gap-1.5">
-                <span class="material-symbols-outlined text-[18px] text-primary" style="font-variation-settings: 'FILL' 1;">star</span>
-                Support the Project
-              </span>
-              <p class="text-[12px] text-on-surface-variant leading-relaxed mt-xs">
-                If you find VidMark helpful, please consider starring the repository on GitHub to give it a boost!
-              </p>
-              <button class="github-star-btn mt-xs w-full bg-primary-container text-on-primary-container font-semibold rounded-lg py-xs text-body-md hover:bg-primary transition-colors flex items-center justify-center gap-1.5 active:scale-95">
-                <span class="material-symbols-outlined text-[18px]">star</span>
-                Star on GitHub
-              </button>
-            </div>
-
-            <!-- Feedback Card -->
-            <div class="flex flex-col gap-xs p-sm bg-surface-container rounded-lg border border-outline-variant">
-              <span class="font-body-md text-on-surface font-semibold flex items-center gap-1.5">
-                <span class="material-symbols-outlined text-[18px] text-primary" style="font-variation-settings: 'FILL' 1;">rate_review</span>
-                Feedback & Suggestions
-              </span>
-              <p class="text-[12px] text-on-surface-variant leading-relaxed mt-xs">
-                Have suggestions or found a bug? Write them below to help improve the extension:
-              </p>
-              <textarea class="feedback-input mt-xs w-full bg-surface-container-low border border-outline-variant text-on-surface rounded-lg p-sm outline-none font-body-md text-[12px] h-[60px] resize-none focus:border-primary transition-colors" placeholder="Write your suggestions or feedback here..."></textarea>
-              <button class="submit-feedback-btn mt-xs w-full bg-primary-container text-on-primary-container font-semibold rounded-lg py-xs text-body-md hover:bg-primary transition-colors flex items-center justify-center gap-1.5 active:scale-95">
-                <span class="material-symbols-outlined text-[18px]">send</span>
-                Submit Feedback
-              </button>
-            </div>
-            <!-- Bottom navigation spacer to prevent clipping under footer -->
-            <div class="h-[72px] shrink-0"></div>
-          </div>
-        </div>
-
-      </main>
-
-      <!-- BottomNavBar (Integrated from empty.html) -->
-      <nav class="absolute bottom-0 w-full z-10 bg-surface-container border-t border-outline-variant shadow-md flex justify-around items-center py-xs px-md shrink-0">
-        <button id="empty-bookmarks-tab" class="flex flex-col items-center justify-center text-primary font-bold active:scale-90 hover:text-primary-fixed-dim transition-all w-[96px] h-[48px] gap-1">
-          <span class="material-symbols-outlined text-[24px]" style="font-variation-settings: 'FILL' 1;">bookmark</span>
-          <span class="font-label-sm text-label-sm">Bookmarks</span>
-        </button>
-        <button id="empty-history-tab" class="flex flex-col items-center justify-center text-on-surface-variant active:scale-90 hover:text-primary-fixed-dim transition-all w-[96px] h-[48px] gap-1">
-          <span class="material-symbols-outlined text-[24px]">history</span>
-          <span class="font-label-sm text-label-sm">History</span>
-        </button>
-      </nav>
+    <div class="flex items-center gap-1 shrink-0">
+      <button id="rescan-btn" type="button" title="Rescan page" aria-label="Rescan page" class="w-8 h-8 rounded-md flex items-center justify-center text-ink-secondary hover:bg-raised hover:text-ink transition-colors active:scale-95">
+        <span class="icon-[lucide--refresh-cw] w-4 h-4"></span>
+      </button>
+      <button id="settings-btn" type="button" title="Settings" aria-label="Settings" class="w-8 h-8 rounded-md flex items-center justify-center text-ink-secondary hover:bg-raised hover:text-ink transition-colors active:scale-95">
+        <span class="icon-[lucide--settings] w-4 h-4"></span>
+      </button>
     </div>
+  </header>
 
-    <!-- Custom Confirmation Modal -->
-    <div id="confirm-modal" class="absolute inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center hidden">
-      <div class="bg-surface-container border border-outline-variant rounded-xl p-md m-md w-full max-w-[300px] flex flex-col gap-md shadow-2xl scale-95 transition-all duration-200" id="confirm-modal-card">
-        <div class="flex items-start gap-sm">
-          <span class="material-symbols-outlined text-[24px] text-error shrink-0" style="font-variation-settings: 'FILL' 1;">warning</span>
-          <div class="flex flex-col gap-xs">
-            <h3 class="font-headline-md text-headline-md-mobile text-on-surface font-semibold" id="confirm-modal-title">Delete Bookmarks?</h3>
-            <p class="font-body-md text-body-md text-on-surface-variant leading-relaxed break-words" id="confirm-modal-message">Are you sure you want to delete all bookmarks for this video?</p>
+  <!-- Main Content -->
+  <main class="flex-1 min-h-0 flex flex-col overflow-hidden relative">
+
+    <!-- 1. Videos View -->
+    <section id="view-videos" class="flex-1 min-h-0 flex flex-col overflow-hidden">
+      <div id="videos-list" class="flex-1 overflow-y-auto custom-scrollbar p-3 flex flex-col gap-3"></div>
+    </section>
+
+    <!-- 2. Queue View -->
+    <section id="view-queue" class="hidden flex-1 min-h-0 flex-col overflow-hidden">
+      <div id="queue-toolbar" class="hidden px-4 py-2 border-b border-line flex items-center justify-between shrink-0 bg-bg">
+        <span id="queue-summary" class="text-[12px] text-ink-muted tabular-nums">0 active</span>
+        <button id="clear-completed-btn" type="button" class="text-[12px] text-ink-secondary hover:text-ink transition-colors">Clear done</button>
+      </div>
+      <div id="queue-list" class="flex-1 overflow-y-auto custom-scrollbar p-3 flex flex-col gap-2.5"></div>
+    </section>
+
+    <!-- 3. History View -->
+    <section id="view-history" class="hidden flex-1 min-h-0 flex-col overflow-hidden">
+      <div id="history-toolbar" class="hidden px-4 py-2 border-b border-line flex items-center justify-between shrink-0 bg-bg">
+        <span id="history-summary" class="text-[12px] text-ink-muted tabular-nums">0 saved</span>
+        <button id="clear-history-btn" type="button" class="text-[12px] text-ink-secondary hover:text-negative transition-colors">Clear</button>
+      </div>
+      <div id="history-list" class="flex-1 overflow-y-auto custom-scrollbar p-3 flex flex-col gap-2"></div>
+    </section>
+
+    <!-- 4. Settings View -->
+    <section id="view-settings" class="hidden flex-1 min-h-0 flex-col overflow-y-auto custom-scrollbar p-4 gap-2">
+      <div class="bg-surface border border-line rounded-lg divide-y divide-line">
+        <!-- Dark theme -->
+        <div class="h-[46px] px-3.5 flex items-center justify-between">
+          <span class="text-[13px] font-medium text-ink">Dark theme</span>
+          <button id="setting-theme" type="button" role="switch" aria-checked="true" class="toggle-track">
+            <span class="toggle-knob"></span>
+          </button>
+        </div>
+
+        <!-- Inline video button -->
+        <div class="h-[46px] px-3.5 flex items-center justify-between">
+          <span class="text-[13px] font-medium text-ink">Inline video button</span>
+          <button id="setting-inline" type="button" role="switch" aria-checked="true" class="toggle-track">
+            <span class="toggle-knob"></span>
+          </button>
+        </div>
+
+        <!-- Parallel threads -->
+        <div class="h-[46px] px-3.5 flex items-center justify-between">
+          <span class="text-[13px] font-medium text-ink">Parallel threads</span>
+          <div id="setting-threads" class="flex items-center gap-1 bg-raised p-0.5 rounded-md border border-line">
+            <button type="button" data-threads="2" class="thread-opt px-2 py-0.5 text-[12px] rounded font-mono tabular-nums text-ink-secondary">2</button>
+            <button type="button" data-threads="4" class="thread-opt px-2 py-0.5 text-[12px] rounded font-mono tabular-nums text-ink-secondary">4</button>
+            <button type="button" data-threads="6" class="thread-opt px-2 py-0.5 text-[12px] rounded font-mono tabular-nums text-ink-secondary">6</button>
+            <button type="button" data-threads="8" class="thread-opt px-2 py-0.5 text-[12px] rounded font-mono tabular-nums text-ink-secondary">8</button>
           </div>
         </div>
-        <div class="flex justify-end gap-sm mt-sm">
-          <button id="confirm-modal-cancel" class="bg-surface-variant hover:bg-surface-container-highest text-on-surface rounded-lg py-[8px] px-md font-semibold text-body-md transition-all active:scale-[0.98]">
-            Cancel
-          </button>
-          <button id="confirm-modal-confirm" class="bg-error hover:bg-error/90 text-on-error rounded-lg py-[8px] px-md font-semibold text-body-md transition-all active:scale-[0.98]">
-            Delete
-          </button>
+
+        <!-- Minimum video size filter -->
+        <div class="h-[46px] px-3.5 flex items-center justify-between">
+          <span class="text-[13px] font-medium text-ink">Min video size</span>
+          <select id="setting-min-size" class="bg-raised border border-line rounded-md text-[12px] text-ink py-1 pl-2 pr-7 focus:outline-none focus:border-line-strong tabular-nums">
+            <option value="262144">256 KB</option>
+            <option value="524288">512 KB</option>
+            <option value="1048576">1 MB</option>
+            <option value="5242880">5 MB</option>
+          </select>
         </div>
       </div>
-    </div>
 
-    <!-- Custom Alert Modal -->
-    <div id="alert-modal" class="absolute inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center hidden">
-      <div class="bg-surface-container border border-outline-variant rounded-xl p-md m-md w-full max-w-[300px] flex flex-col gap-md shadow-2xl scale-95 transition-all duration-200" id="alert-modal-card">
-        <div class="flex items-start gap-sm">
-          <span class="material-symbols-outlined text-[24px] text-primary shrink-0" style="font-variation-settings: 'FILL' 1;">info</span>
-          <div class="flex flex-col gap-xs">
-            <h3 class="font-headline-md text-headline-md-mobile text-on-surface font-semibold" id="alert-modal-title">Notification</h3>
-            <p class="font-body-md text-body-md text-on-surface-variant leading-relaxed break-words" id="alert-modal-message">Message details go here.</p>
-          </div>
-        </div>
-        <div class="flex justify-end mt-sm">
-          <button id="alert-modal-ok" class="bg-primary hover:bg-primary/90 text-on-primary rounded-lg py-[8px] px-md font-semibold text-body-md transition-all active:scale-[0.98]">
-            OK
-          </button>
-        </div>
+      <div class="bg-surface border border-line rounded-lg divide-y divide-line mt-1">
+        <button id="setting-shortcuts" type="button" class="w-full h-[46px] px-3.5 flex items-center justify-between text-left hover:bg-raised transition-colors rounded-t-lg">
+          <span class="text-[13px] font-medium text-ink">Keyboard shortcut</span>
+          <span class="flex items-center gap-1.5 text-[12px] text-ink-muted font-mono">
+            <kbd class="px-1.5 py-0.5 bg-raised border border-line rounded text-[11px] text-ink-secondary">Ctrl+Shift+D</kbd>
+            <span class="icon-[lucide--external-link] w-3.5 h-3.5"></span>
+          </span>
+        </button>
+
+        <button id="setting-clear-history" type="button" class="w-full h-[46px] px-3.5 flex items-center justify-between text-left hover:bg-raised transition-colors rounded-b-lg">
+          <span class="text-[13px] font-medium text-negative">Clear download history</span>
+          <span class="icon-[lucide--trash-2] w-4 h-4 text-negative"></span>
+        </button>
       </div>
-    </div>
 
-  </div> <!-- app-wrapper -->
+      <p class="text-[11px] text-ink-muted text-center mt-auto pt-3 tabular-nums">Dloader v2.0.0</p>
+    </section>
+
+    <!-- Quiet toast feedback -->
+    <div id="toast" class="hidden pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-md bg-raised border border-line-strong text-[12px] font-medium text-ink shadow-sm z-30 whitespace-nowrap"></div>
+  </main>
+
+  <!-- Bottom Navigation -->
+  <nav id="bottom-nav" class="h-[54px] bg-surface border-t border-line px-2 flex items-center justify-around shrink-0">
+    <button id="nav-videos" data-tab="videos" type="button" class="nav-tab flex-1 h-[42px] rounded-md flex flex-col items-center justify-center gap-0.5 text-ink transition-colors">
+      <span class="icon-[lucide--film] w-[18px] h-[18px]"></span>
+      <span class="text-[11px] font-medium">Videos</span>
+    </button>
+    <button id="nav-queue" data-tab="queue" type="button" class="nav-tab flex-1 h-[42px] rounded-md flex flex-col items-center justify-center gap-0.5 text-ink-muted transition-colors relative">
+      <span class="relative inline-flex items-center justify-center">
+        <span class="icon-[lucide--download] w-[18px] h-[18px]"></span>
+        <span id="queue-badge" class="hidden absolute -top-1 -right-2.5 min-w-[15px] h-[15px] px-1 rounded-full bg-accent text-accent-fg text-[10px] font-semibold leading-[15px] text-center tabular-nums">0</span>
+      </span>
+      <span class="text-[11px] font-medium">Queue</span>
+    </button>
+    <button id="nav-history" data-tab="history" type="button" class="nav-tab flex-1 h-[42px] rounded-md flex flex-col items-center justify-center gap-0.5 text-ink-muted transition-colors">
+      <span class="icon-[lucide--history] w-[18px] h-[18px]"></span>
+      <span class="text-[11px] font-medium">History</span>
+    </button>
+  </nav>
 
   <script src="popup.js"></script>
 </body>

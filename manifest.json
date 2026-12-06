@@ -1,11 +1,17 @@
 {
   "manifest_version": 3,
-  "name": "VidMark",
-  "version": "1.0.0",
-  "description": "Universal Video Bookmarker",
+  "name": "Dloader — Video Downloader",
+  "short_name": "Dloader",
+  "version": "2.0.0",
+  "description": "Detect and download videos in highest quality across streaming sites and social platforms.",
   "permissions": [
     "storage",
-    "activeTab",
+    "tabs",
+    "downloads",
+    "webRequest",
+    "declarativeNetRequest",
+    "declarativeNetRequestWithHostAccess",
+    "offscreen",
     "scripting"
   ],
   "host_permissions": [
@@ -18,19 +24,34 @@
       "run_at": "document_idle",
       "all_frames": true,
       "match_about_blank": true
+    },
+    {
+      "matches": [
+        "*://*.youtube.com/*",
+        "*://*.instagram.com/*",
+        "*://*.facebook.com/*",
+        "*://*.fb.watch/*",
+        "*://*.tiktok.com/*",
+        "*://*.x.com/*",
+        "*://*.twitter.com/*"
+      ],
+      "js": ["page-hook.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
     }
   ],
   "commands": {
-    "QUICK_MARK": {
+    "QUICK_DOWNLOAD": {
       "suggested_key": {
-        "default": "Ctrl+Shift+K",
-        "mac": "MacCtrl+Shift+K"
+        "default": "Ctrl+Shift+D",
+        "mac": "MacCtrl+Shift+D"
       },
-      "description": "Add Bookmark instantly"
+      "description": "Download best quality video on current tab"
     }
   },
   "action": {
     "default_popup": "popup.html",
+    "default_title": "Dloader",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",
@@ -44,5 +65,11 @@
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
-  }
+  },
+  "web_accessible_resources": [
+    {
+      "resources": ["images/logo.png", "mediabunny.worker.js"],
+      "matches": ["<all_urls>"]
+    }
+  ]
 }

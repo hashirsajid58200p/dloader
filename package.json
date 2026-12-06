@@ -1,13 +1,21 @@
 {
-  "name": "vidmark-extension",
-  "version": "1.0.0",
-  "description": "Universal Video Bookmarker Chrome Extension",
+  "name": "dloader-extension",
+  "version": "2.0.0",
+  "description": "Dloader — Universal Video Downloader Chrome Extension",
   "main": "background.js",
   "scripts": {
-    "build:css": "tailwindcss -i ./styles.src.css -o ./styles.css"
+    "build:css": "tailwindcss -i ./styles.src.css -o ./styles.css --minify",
+    "build:js": "node scripts/build.mjs",
+    "build": "npm run build:css && npm run build:js"
+  },
+  "dependencies": {
+    "mediabunny": "^1.40.1"
   },
   "devDependencies": {
-    "tailwindcss": "^3.4.1",
-    "@tailwindcss/forms": "^0.5.7"
+    "@iconify-json/lucide": "^1.2.103",
+    "@iconify/tailwind": "^1.2.0",
+    "@tailwindcss/forms": "^0.5.7",
+    "esbuild": "^0.28.2",
+    "tailwindcss": "^3.4.1"
   }
 }

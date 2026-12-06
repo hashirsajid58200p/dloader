@@ -1,0 +1,713 @@
+// Dloader Popup UI Controller (Zero inline handlers, reactive chrome.storage updates)
+
+import {
+  DEFAULT_SETTINGS,
+  formatBytes,
+  formatDuration,
+  formatSpeed
+} from '../shared/schema.js';
+
+let currentTabId = null;
+let currentView = 'videos';
+let lastMainTab = 'videos';
+let state = {
+  media: [],
+  queue: [],
+  history: [],
+  settings: { ...DEFAULT_SETTINGS }
+};
+const expandedMediaIds = new Set();
+
+// DOM elements
+const els = {
+  backBtn: document.getElementById('back-btn'),
+  headerLogo: document.getElementById('header-logo'),
+  headerTitle: document.getElementById('header-title'),
+  rescanBtn: document.getElementById('rescan-btn'),
+  settingsBtn: document.getElementById('settings-btn'),
+  bottomNav: document.getElementById('bottom-nav'),
+  queueBadge: document.getElementById('queue-badge'),
+  toast: document.getElementById('toast'),
+
+  views: {
+    videos: document.getElementById('view-videos'),
+    queue: document.getElementById('view-queue'),
+    history: document.getElementById('view-history'),
+    settings: document.getElementById('view-settings')
+  },
+  videosList: document.getElementById('videos-list'),
+  queueToolbar: document.getElementById('queue-toolbar'),
+  queueSummary: document.getElementById('queue-summary'),
+  clearCompletedBtn: document.getElementById('clear-completed-btn'),
+  queueList: document.getElementById('queue-list'),
+  historyToolbar: document.getElementById('history-toolbar'),
+  historySummary: document.getElementById('history-summary'),
+  clearHistoryBtn: document.getElementById('clear-history-btn'),
+  historyList: document.getElementById('history-list'),
+
+  settingTheme: document.getElementById('setting-theme'),
+  settingInline: document.getElementById('setting-inline'),
+  settingMinSize: document.getElementById('setting-min-size'),
+  settingShortcuts: document.getElementById('setting-shortcuts'),
+  settingClearHistory: document.getElementById('setting-clear-history')
+};
+
+let toastTimer = null;
+function showToast(text) {
+  els.toast.textContent = text;
+  els.toast.classList.remove('hidden');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    els.toast.classList.add('hidden');
+  }, 1800);
+}
+
+function sendMsg(payload) {
+  return new Promise((resolve) => {
+    chrome.runtime.sendMessage(payload, (resp) => {
+      if (chrome.runtime.lastError) {
+        resolve(null);
+      } else {
+        resolve(resp);
+      }
+    });
+  });
+}
+
+function applyTheme(mode) {
+  const root = document.documentElement;
+  if (mode === 'light') {
+    root.classList.remove('dark');
+    root.classList.add('light');
+  } else {
+    root.classList.remove('light');
+    root.classList.add('dark');
+  }
+}
+
+function switchView(view) {
+  currentView = view;
+  const isSettings = view === 'settings';
+  if (!isSettings) lastMainTab = view;
+
+  for (const [key, node] of Object.entries(els.views)) {
+    if (key === view) {
+      node.classList.remove('hidden');
+      node.classList.add('flex');
+    } else {
+      node.classList.add('hidden');
+      node.classList.remove('flex');
+    }
+  }
+
+  els.backBtn.classList.toggle('hidden', !isSettings);
+  els.backBtn.classList.toggle('flex', isSettings);
+  els.headerLogo.classList.toggle('hidden', isSettings);
+  els.rescanBtn.classList.toggle('hidden', isSettings);
+  els.settingsBtn.classList.toggle('text-accent', isSettings);
+  els.headerTitle.textContent = isSettings ? 'Settings' : 'Dloader';
+  els.bottomNav.classList.toggle('hidden', isSettings);
+
+  document.querySelectorAll('.nav-tab').forEach((btn) => {
+    const active = btn.dataset.tab === view;
+    btn.classList.toggle('text-accent', active);
+    btn.classList.toggle('text-ink-muted', !active);
+  });
+}
+
+// ----- Render Videos Tab -----
+
+function buildProtocolTag(protocol) {
+  const map = {
+    hls: 'HLS',
+    dash: 'DASH',
+    split: 'HD',
+    direct: 'MP4'
+  };
+  return map[protocol] || 'VIDEO';
+}
+
+function renderVideos() {
+  const container = els.videosList;
+  container.replaceChildren();
+
+  if (!state.media || state.media.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'flex-1 flex flex-col items-center justify-center text-center px-6 py-8 gap-3';
+
+    const img = document.createElement('img');
+    img.src = 'images/mascot-empty.png';
+    img.alt = 'Searching for videos';
+    img.className = 'w-28 h-28 object-contain';
+
+    const title = document.createElement('p');
+    title.className = 'text-[14px] font-medium text-ink';
+    title.textContent = 'No videos detected';
+
+    const hint = document.createElement('p');
+    hint.className = 'text-[12px] text-ink-muted max-w-[230px]';
+    hint.textContent = 'Play a video on this page, then tap Rescan';
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'mt-1 h-8 px-3.5 rounded-md bg-btn-bg text-btn-fg text-[12px] font-medium inline-flex items-center gap-1.5 hover:opacity-90 active:scale-[0.98] transition-[opacity,transform]';
+    btn.innerHTML = '<span class="icon-[lucide--refresh-cw] w-3.5 h-3.5"></span><span>Rescan page</span>';
+    btn.addEventListener('click', handleRescan);
+
+    empty.append(img, title, hint, btn);
+    container.appendChild(empty);
+    return;
+  }
+
+  for (const media of state.media) {
+    const card = document.createElement('article');
+    card.className = 'bg-surface border border-line rounded-lg overflow-hidden shrink-0';
+
+    // Top media header row
+    const head = document.createElement('div');
+    head.className = 'p-3 flex items-center gap-3';
+
+    // Thumbnail box
+    const thumbWrap = document.createElement('div');
+    thumbWrap.className = 'w-[76px] h-[48px] rounded-[6px] bg-raised border border-line overflow-hidden shrink-0 relative flex items-center justify-center';
+
+    if (media.thumbnail) {
+      const thumbImg = document.createElement('img');
+      thumbImg.src = media.thumbnail;
+      thumbImg.alt = '';
+      thumbImg.className = 'w-full h-full object-cover';
+      thumbImg.addEventListener('error', () => {
+        thumbImg.remove();
+        const fallback = document.createElement('span');
+        fallback.className = 'icon-[lucide--film] w-5 h-5 text-ink-muted';
+        thumbWrap.appendChild(fallback);
+      }, { once: true });
+      thumbWrap.appendChild(thumbImg);
+    } else {
+      const icon = document.createElement('span');
+      icon.className = 'icon-[lucide--film] w-5 h-5 text-ink-muted';
+      thumbWrap.appendChild(icon);
+    }
+
+    if (media.duration > 0) {
+      const dur = document.createElement('span');
+      dur.className = 'absolute bottom-1 right-1 px-1 py-[1px] rounded bg-black/80 text-white text-[10px] font-mono tabular-nums';
+      dur.textContent = formatDuration(media.duration);
+      thumbWrap.appendChild(dur);
+    }
+
+    // Info column
+    const info = document.createElement('div');
+    info.className = 'flex-1 min-w-0';
+
+    const titleEl = document.createElement('h3');
+    titleEl.className = 'text-[13px] font-medium text-ink truncate';
+    titleEl.title = media.title;
+    titleEl.textContent = media.title;
+
+    const metaRow = document.createElement('div');
+    metaRow.className = 'mt-1 flex items-center gap-1.5 text-[11px] text-ink-muted tabular-nums';
+
+    const protoTag = document.createElement('span');
+    protoTag.className = 'px-1.5 py-[1px] rounded bg-raised border border-line font-mono text-[10px] text-ink-secondary';
+    protoTag.textContent = buildProtocolTag(media.protocol);
+
+    const hostEl = document.createElement('span');
+    hostEl.className = 'truncate';
+    hostEl.textContent = media.host || '';
+
+    metaRow.append(protoTag, hostEl);
+    info.append(titleEl, metaRow);
+    head.append(thumbWrap, info);
+    card.appendChild(head);
+
+    // DRM blocked state with our worried mascot
+    if (media.isDrm && (!media.formats || media.formats.length === 0)) {
+      const drmBox = document.createElement('div');
+      drmBox.className = 'px-3 pb-3 pt-1 border-t border-line flex items-center gap-3';
+
+      const mImg = document.createElement('img');
+      mImg.src = 'images/mascot-error.png';
+      mImg.alt = 'Protected stream';
+      mImg.className = 'w-11 h-11 object-contain shrink-0';
+
+      const drmText = document.createElement('div');
+      drmText.className = 'min-w-0';
+      const p1 = document.createElement('p');
+      p1.className = 'text-[12px] font-medium text-ink';
+      p1.textContent = 'DRM protected';
+      const p2 = document.createElement('p');
+      p2.className = 'text-[11px] text-ink-muted';
+      p2.textContent = 'Encrypted stream cannot be downloaded';
+      drmText.append(p1, p2);
+
+      drmBox.append(mImg, drmText);
+      card.appendChild(drmBox);
+      container.appendChild(card);
+      continue;
+    }
+
+    // Quality / Format rows
+    const formatsWrap = document.createElement('div');
+    formatsWrap.className = 'border-t border-line divide-y divide-line';
+
+    const isExpanded = expandedMediaIds.has(media.id);
+    const maxVisible = isExpanded ? media.formats.length : 4;
+    const visibleFormats = media.formats.slice(0, maxVisible);
+
+    for (const fmt of visibleFormats) {
+      const row = document.createElement('div');
+      row.className = 'h-[38px] px-3 flex items-center justify-between gap-2 hover:bg-raised transition-colors';
+
+      const left = document.createElement('div');
+      left.className = 'flex items-center gap-2 min-w-0 tabular-nums';
+
+      const icon = document.createElement('span');
+      icon.className = fmt.hasVideo === false
+        ? 'icon-[lucide--volume-2] w-3.5 h-3.5 text-ink-muted shrink-0'
+        : 'icon-[lucide--film] w-3.5 h-3.5 text-ink-muted shrink-0';
+
+      const label = document.createElement('span');
+      label.className = 'text-[12px] font-medium text-ink whitespace-nowrap';
+      label.textContent = fmt.label || 'Auto';
+
+      const metaParts = [(fmt.ext || 'mp4').toUpperCase()];
+      const sizeStr = formatBytes(fmt.sizeBytes || fmt.estimatedBytes);
+      if (sizeStr) metaParts.push(sizeStr);
+      if (fmt.fps >= 50) metaParts.push(`${Math.round(fmt.fps)}fps`);
+
+      const metaText = document.createElement('span');
+      metaText.className = 'text-[11px] text-ink-muted font-mono truncate';
+      metaText.textContent = metaParts.join(' · ');
+
+      left.append(icon, label, metaText);
+
+      const actions = document.createElement('div');
+      actions.className = 'flex items-center gap-1 shrink-0';
+
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.title = 'Copy link';
+      copyBtn.ariaLabel = 'Copy link';
+      copyBtn.className = 'w-7 h-7 rounded flex items-center justify-center text-ink-muted hover:text-ink hover:bg-raised-hover transition-colors';
+      copyBtn.innerHTML = '<span class="icon-[lucide--copy] w-3.5 h-3.5"></span>';
+      copyBtn.addEventListener('click', async () => {
+        await navigator.clipboard.writeText(fmt.url);
+        showToast('Link copied');
+      });
+
+      const dlBtn = document.createElement('button');
+      dlBtn.type = 'button';
+      dlBtn.className = 'h-7 px-2.5 rounded bg-btn-bg text-btn-fg text-[11px] font-medium inline-flex items-center gap-1 hover:opacity-90 active:scale-[0.97] transition-[opacity,transform]';
+      dlBtn.innerHTML = '<span class="icon-[lucide--download] w-3 h-3"></span><span>Download</span>';
+      dlBtn.addEventListener('click', async () => {
+        dlBtn.disabled = true;
+        const resp = await sendMsg({ action: 'START_DOWNLOAD', media, format: fmt });
+        dlBtn.disabled = false;
+        if (resp?.success) {
+          showToast(`Downloading ${fmt.label}`);
+          switchView('queue');
+          await refreshState();
+        } else {
+          showToast(resp?.error || 'Download failed');
+        }
+      });
+
+      actions.append(copyBtn, dlBtn);
+      row.append(left, actions);
+      formatsWrap.appendChild(row);
+    }
+
+    card.appendChild(formatsWrap);
+
+    // Show more qualities toggle if > 4 formats
+    if (media.formats.length > 4) {
+      const moreBtn = document.createElement('button');
+      moreBtn.type = 'button';
+      moreBtn.className = 'w-full h-7 border-t border-line text-[11px] text-ink-secondary hover:text-ink hover:bg-raised flex items-center justify-center gap-1 transition-colors';
+      if (isExpanded) {
+        moreBtn.innerHTML = '<span>Show fewer</span><span class="icon-[lucide--chevron-up] w-3.5 h-3.5"></span>';
+      } else {
+        moreBtn.innerHTML = `<span>${media.formats.length - 4} more qualities</span><span class="icon-[lucide--chevron-down] w-3.5 h-3.5"></span>`;
+      }
+      moreBtn.addEventListener('click', () => {
+        if (expandedMediaIds.has(media.id)) expandedMediaIds.delete(media.id);
+        else expandedMediaIds.add(media.id);
+        renderVideos();
+      });
+      card.appendChild(moreBtn);
+    }
+
+    // Subtitles strip if available
+    if (Array.isArray(media.subtitles) && media.subtitles.length > 0) {
+      const subBar = document.createElement('div');
+      subBar.className = 'px-3 py-2 border-t border-line flex items-center gap-1.5 flex-wrap bg-bg/40';
+
+      const subIcon = document.createElement('span');
+      subIcon.className = 'icon-[lucide--subtitles] w-3.5 h-3.5 text-ink-muted shrink-0';
+      subBar.appendChild(subIcon);
+
+      for (const sub of media.subtitles.slice(0, 4)) {
+        const pill = document.createElement('button');
+        pill.type = 'button';
+        pill.className = 'px-2 py-0.5 rounded bg-raised border border-line text-[11px] text-ink-secondary hover:text-ink hover:border-line-strong transition-colors';
+        pill.textContent = sub.label || sub.lang || 'Sub';
+        pill.addEventListener('click', async () => {
+          await sendMsg({ action: 'DOWNLOAD_SUBTITLE', title: media.title, subtitle: sub });
+          showToast('Subtitle saved');
+        });
+        subBar.appendChild(pill);
+      }
+      card.appendChild(subBar);
+    }
+
+    container.appendChild(card);
+  }
+}
+
+// ----- Render Queue Tab -----
+
+function renderQueue() {
+  const container = els.queueList;
+  container.replaceChildren();
+
+  const jobs = state.queue || [];
+  const activeCount = jobs.filter((j) => j.status === 'downloading' || j.status === 'muxing' || j.status === 'paused').length;
+
+  els.queueBadge.textContent = String(activeCount);
+  els.queueBadge.classList.toggle('hidden', activeCount === 0);
+
+  if (jobs.length === 0) {
+    els.queueToolbar.classList.add('hidden');
+    const empty = document.createElement('div');
+    empty.className = 'flex-1 flex flex-col items-center justify-center text-center px-6 py-8 gap-3';
+
+    const img = document.createElement('img');
+    img.src = 'images/mascot-ready.png';
+    img.alt = 'Queue ready';
+    img.className = 'w-28 h-28 object-contain';
+
+    const title = document.createElement('p');
+    title.className = 'text-[14px] font-medium text-ink';
+    title.textContent = 'Queue is empty';
+
+    empty.append(img, title);
+    container.appendChild(empty);
+    return;
+  }
+
+  els.queueToolbar.classList.remove('hidden');
+  els.queueSummary.textContent = `${activeCount} active · ${jobs.length} total`;
+
+  for (const job of jobs) {
+    const card = document.createElement('div');
+    card.className = 'bg-surface border border-line rounded-lg p-3 flex flex-col gap-2 shrink-0';
+
+    const top = document.createElement('div');
+    top.className = 'flex items-start justify-between gap-2';
+
+    const textCol = document.createElement('div');
+    textCol.className = 'min-w-0 flex-1';
+
+    const name = document.createElement('p');
+    name.className = 'text-[12px] font-medium text-ink truncate';
+    name.title = job.filename;
+    name.textContent = job.filename;
+
+    const statusLine = document.createElement('p');
+    statusLine.className = 'mt-0.5 text-[11px] font-mono tabular-nums text-ink-muted truncate';
+
+    if (job.status === 'error') {
+      statusLine.className = 'mt-0.5 text-[11px] text-negative truncate';
+      statusLine.textContent = job.error || 'Download failed';
+    } else if (job.status === 'completed') {
+      statusLine.className = 'mt-0.5 text-[11px] font-mono tabular-nums text-positive';
+      statusLine.textContent = ['Done', formatBytes(job.totalBytes)].filter(Boolean).join(' · ');
+    } else if (job.status === 'muxing') {
+      statusLine.textContent = 'Merging to MP4…';
+    } else if (job.status === 'paused') {
+      statusLine.textContent = `Paused · ${job.progress || 0}%`;
+    } else {
+      const parts = [`${job.progress || 0}%`];
+      if (job.speedBps > 0) parts.push(formatSpeed(job.speedBps));
+      if (job.segmentsTotal > 0) parts.push(`${job.segmentsDone}/${job.segmentsTotal}`);
+      else if (job.downloadedBytes > 0) parts.push(formatBytes(job.downloadedBytes));
+      statusLine.textContent = parts.join(' · ');
+    }
+
+    textCol.append(name, statusLine);
+
+    // Controls
+    const ctrl = document.createElement('div');
+    ctrl.className = 'flex items-center gap-1 shrink-0';
+
+    if (job.status === 'downloading') {
+      const pauseBtn = iconButton('pause', 'Pause', async () => {
+        await sendMsg({ action: 'PAUSE_JOB', jobId: job.id });
+      });
+      ctrl.appendChild(pauseBtn);
+    } else if (job.status === 'paused') {
+      const resumeBtn = iconButton('play', 'Resume', async () => {
+        await sendMsg({ action: 'RESUME_JOB', jobId: job.id });
+      });
+      ctrl.appendChild(resumeBtn);
+    } else if (job.status === 'error') {
+      const retryBtn = iconButton('rotate-cw', 'Retry', async () => {
+        await sendMsg({ action: 'RETRY_JOB', jobId: job.id });
+      });
+      ctrl.appendChild(retryBtn);
+    } else if (job.status === 'completed' && job.downloadId) {
+      const folderBtn = iconButton('folder-open', 'Show in folder', async () => {
+        await sendMsg({ action: 'SHOW_DOWNLOAD', downloadId: job.downloadId });
+      });
+      ctrl.appendChild(folderBtn);
+    }
+
+    const cancelBtn = iconButton('x', 'Remove', async () => {
+      await sendMsg({ action: 'CANCEL_JOB', jobId: job.id });
+    });
+    ctrl.appendChild(cancelBtn);
+
+    top.append(textCol, ctrl);
+    card.appendChild(top);
+
+    // Progress bar (clean flat matte track)
+    if (job.status !== 'completed') {
+      const track = document.createElement('div');
+      track.className = 'w-full h-1.5 rounded-full bg-raised overflow-hidden';
+
+      const fill = document.createElement('div');
+      const fillColor = job.status === 'error' ? 'bg-negative' : (job.status === 'paused' ? 'bg-ink-muted' : 'bg-accent');
+      fill.className = `h-full rounded-full ${fillColor} transition-[width] duration-200`;
+      fill.style.width = `${Math.max(2, Math.min(100, job.progress || 0))}%`;
+
+      track.appendChild(fill);
+      card.appendChild(track);
+    }
+
+    container.appendChild(card);
+  }
+}
+
+// ----- Render History Tab -----
+
+function renderHistory() {
+  const container = els.historyList;
+  container.replaceChildren();
+
+  const items = state.history || [];
+  if (items.length === 0) {
+    els.historyToolbar.classList.add('hidden');
+    const empty = document.createElement('div');
+    empty.className = 'flex-1 flex flex-col items-center justify-center text-center px-6 py-8 gap-2';
+
+    const icon = document.createElement('span');
+    icon.className = 'icon-[lucide--history] w-8 h-8 text-ink-muted';
+
+    const title = document.createElement('p');
+    title.className = 'text-[13px] font-medium text-ink-secondary';
+    title.textContent = 'No downloads yet';
+
+    empty.append(icon, title);
+    container.appendChild(empty);
+    return;
+  }
+
+  els.historyToolbar.classList.remove('hidden');
+  els.historySummary.textContent = `${items.length} saved`;
+
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'bg-surface border border-line rounded-lg px-3 py-2.5 flex items-center justify-between gap-2 shrink-0';
+
+    const left = document.createElement('div');
+    left.className = 'min-w-0 flex-1';
+
+    const name = document.createElement('p');
+    name.className = 'text-[12px] font-medium text-ink truncate';
+    name.title = item.filename;
+    name.textContent = item.filename;
+
+    const meta = document.createElement('p');
+    meta.className = 'mt-0.5 text-[11px] font-mono tabular-nums text-ink-muted truncate';
+    meta.textContent = [item.quality, formatBytes(item.sizeBytes), item.host].filter(Boolean).join(' · ');
+
+    left.append(name, meta);
+
+    const actions = document.createElement('div');
+    actions.className = 'flex items-center gap-1 shrink-0';
+
+    if (item.downloadId) {
+      actions.appendChild(iconButton('play', 'Open file', () => sendMsg({ action: 'OPEN_DOWNLOAD', downloadId: item.downloadId })));
+      actions.appendChild(iconButton('folder-open', 'Show in folder', () => sendMsg({ action: 'SHOW_DOWNLOAD', downloadId: item.downloadId })));
+    }
+
+    row.append(left, actions);
+    container.appendChild(row);
+  }
+}
+
+const ICON_CLASS = {
+  pause: 'icon-[lucide--pause]',
+  play: 'icon-[lucide--play]',
+  'rotate-cw': 'icon-[lucide--rotate-cw]',
+  'folder-open': 'icon-[lucide--folder-open]',
+  x: 'icon-[lucide--x]'
+};
+
+function iconButton(iconName, label, onClick) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.title = label;
+  btn.ariaLabel = label;
+  btn.className = 'w-7 h-7 rounded flex items-center justify-center text-ink-secondary hover:text-ink hover:bg-raised transition-colors active:scale-95';
+  const span = document.createElement('span');
+  span.className = `${ICON_CLASS[iconName] || ''} w-3.5 h-3.5`;
+  btn.appendChild(span);
+  btn.addEventListener('click', onClick);
+  return btn;
+}
+
+// ----- Settings sync -----
+
+function renderSettings() {
+  const s = state.settings || DEFAULT_SETTINGS;
+  applyTheme(s.themeMode);
+  els.settingTheme.setAttribute('aria-checked', String(s.themeMode !== 'light'));
+  els.settingInline.setAttribute('aria-checked', String(s.inlineButton !== false));
+  els.settingMinSize.value = String(s.minSizeBytes || DEFAULT_SETTINGS.minSizeBytes);
+
+  document.querySelectorAll('.thread-opt').forEach((btn) => {
+    const selected = Number(btn.dataset.threads) === Number(s.threads || 4);
+    btn.classList.toggle('bg-surface', selected);
+    btn.classList.toggle('text-ink', selected);
+    btn.classList.toggle('font-medium', selected);
+    btn.classList.toggle('text-ink-muted', !selected);
+  });
+}
+
+async function updateSetting(patch) {
+  const resp = await sendMsg({ action: 'SAVE_SETTINGS', patch });
+  if (resp?.settings) {
+    state.settings = resp.settings;
+    renderSettings();
+  }
+}
+
+// ----- Data loading & live updates -----
+
+async function refreshState() {
+  if (currentTabId == null) return;
+  const resp = await sendMsg({ action: 'GET_TAB_STATE', tabId: currentTabId });
+  if (!resp) return;
+  state.media = resp.media || [];
+  state.queue = resp.queue || [];
+  state.history = resp.history || [];
+  state.settings = resp.settings || DEFAULT_SETTINGS;
+  renderSettings();
+  renderVideos();
+  renderQueue();
+  renderHistory();
+}
+
+async function handleRescan() {
+  if (currentTabId == null) return;
+  const icon = els.rescanBtn.querySelector('span');
+  if (icon) icon.classList.add('animate-spin');
+  await sendMsg({ action: 'RESCAN_TAB', tabId: currentTabId });
+  await new Promise((r) => setTimeout(r, 350));
+  await refreshState();
+  if (icon) icon.classList.remove('animate-spin');
+  showToast(state.media.length > 0 ? `${state.media.length} video${state.media.length > 1 ? 's' : ''} found` : 'No videos found');
+}
+
+function wireEvents() {
+  document.querySelectorAll('.nav-tab').forEach((btn) => {
+    btn.addEventListener('click', () => switchView(btn.dataset.tab));
+  });
+
+  els.rescanBtn.addEventListener('click', handleRescan);
+
+  els.settingsBtn.addEventListener('click', () => {
+    switchView(currentView === 'settings' ? lastMainTab : 'settings');
+  });
+
+  els.backBtn.addEventListener('click', () => switchView(lastMainTab));
+
+  els.clearCompletedBtn.addEventListener('click', async () => {
+    await sendMsg({ action: 'CLEAR_COMPLETED_QUEUE' });
+    await refreshState();
+  });
+
+  els.clearHistoryBtn.addEventListener('click', async () => {
+    await sendMsg({ action: 'CLEAR_HISTORY' });
+    await refreshState();
+    showToast('History cleared');
+  });
+
+  els.settingTheme.addEventListener('click', () => {
+    const next = state.settings.themeMode === 'light' ? 'dark' : 'light';
+    updateSetting({ themeMode: next });
+  });
+
+  els.settingInline.addEventListener('click', () => {
+    updateSetting({ inlineButton: !state.settings.inlineButton });
+  });
+
+  document.querySelectorAll('.thread-opt').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      updateSetting({ threads: Number(btn.dataset.threads) });
+    });
+  });
+
+  els.settingMinSize.addEventListener('change', () => {
+    updateSetting({ minSizeBytes: Number(els.settingMinSize.value) });
+  });
+
+  els.settingShortcuts.addEventListener('click', () => {
+    chrome.tabs.create({ url: 'chrome://extensions/shortcuts' });
+  });
+
+  els.settingClearHistory.addEventListener('click', async () => {
+    await sendMsg({ action: 'CLEAR_HISTORY' });
+    await refreshState();
+    showToast('History cleared');
+  });
+
+  // Live reactive updates from background service worker
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'session') {
+      if (currentTabId != null && changes[`tab_media_${currentTabId}`]) {
+        state.media = changes[`tab_media_${currentTabId}`].newValue || [];
+        renderVideos();
+      }
+      if (changes.dloader_queue) {
+        state.queue = changes.dloader_queue.newValue || [];
+        renderQueue();
+      }
+    } else if (area === 'local') {
+      if (changes.dloader_history) {
+        state.history = changes.dloader_history.newValue || [];
+        renderHistory();
+      }
+      if (changes.dloader_settings) {
+        state.settings = { ...DEFAULT_SETTINGS, ...(changes.dloader_settings.newValue || {}) };
+        renderSettings();
+      }
+    }
+  });
+}
+
+async function init() {
+  wireEvents();
+  switchView('videos');
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  currentTabId = tab?.id ?? null;
+  await refreshState();
+  if (currentTabId != null && state.media.length === 0) {
+    await sendMsg({ action: 'RESCAN_TAB', tabId: currentTabId });
+    setTimeout(refreshState, 300);
+  }
+}
+
+document.addEventListener('DOMContentLoaded', init);
