@@ -116,9 +116,9 @@ def is_allowed_origin(origin):
     )
 
 
-def extract_media(url, headers=None):
-    cmd = build_ytdlp_base_args(headers) + ["-J", url]
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+def extract_media(url, headers=None, proxy=None):
+    cmd = build_ytdlp_base_args(headers, proxy=proxy) + ["--socket-timeout", "10", "-J", url]
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=22)
     if res.returncode != 0 or not res.stdout.strip():
         err_lines = (res.stderr or "Extraction failed").strip().splitlines()
         return {"ok": False, "error": (err_lines[-1] if err_lines else "Extraction failed")[:200]}
@@ -282,6 +282,7 @@ def run_download_worker(payload):
     filename = payload.get("filename") or "%(title).90s.%(ext)s"
     fmt = payload.get("format") or {}
     headers = payload.get("headers") or {}
+    proxy = payload.get("proxy") or ""
     threads = max(2, min(16, int(payload.get("threads") or 8)))
 
     dl_dir = get_download_dir()
@@ -299,7 +300,7 @@ def run_download_worker(payload):
 
     base_name = os.path.splitext(os.path.basename(filename))[0]
 
-    cmd = build_ytdlp_base_args(headers)
+    cmd = build_ytdlp_base_args(headers, proxy=proxy)
     cmd += [
         "--continue",
         "--part",
@@ -308,8 +309,8 @@ def run_download_worker(payload):
         "--progress",
         "--newline",
         "--progress-delta", "0.25",
-        "--socket-timeout", "10",
-        "--retries", "4",
+        "--socket-timeout", "8",
+        "--retries", "2",
         "--fragment-retries", "4",
         "--abort-on-unavailable-fragments",
         "--retry-sleep", "linear=1::1",
@@ -524,8 +525,28 @@ def run_download_worker(payload):
                     save_state_locked(force=True)
         else:
             joined_errs = " | ".join(all_errors[-5:]) or last_error
-            if is_network_error(joined_errs) or not has_internet(url):
-                # IDM-style network-drop protection: hold progress on disk & auto-resume when online!
+            is_local_url = any(h in (url or "") for h in ("127.0.0.1", "localhost", "::1"))
+            host_online = has_internet(url) if is_local_url else has_internet("")
+
+            if last_bytes == 0 and best_pct == 0 and host_online and not is_local_url:
+                # Host IS online, but this specific domain failed at 0% (browser VPN extension, ISP block, TLS/cookie wall).
+                # Hand off seamlessly to Browser Engine (runs inside Firefox/Chrome VPN!) instead of looping at 0%.
+                should_cleanup_staging = True
+                with STATE_LOCK:
+                    if job_id in JOBS:
+                        JOBS[job_id].update({
+                            "status": "fallback_browser",
+                            "progress": 0,
+                            "speedBps": 0,
+                            "eta": 0,
+                            "error": last_error or "Host unreachable — switching to Browser Engine",
+                            "updatedAt": time.time(),
+                        })
+                    STAGING_DIRS.pop(job_id, None)
+                    PAYLOADS.pop(job_id, None)
+                    save_state_locked(force=True)
+            elif is_network_error(joined_errs) or not host_online:
+                # Genuine offline or mid-download drop: preserve checkpoint on disk & auto-resume when online!
                 with STATE_LOCK:
                     if job_id in JOBS:
                         JOBS[job_id].update({
@@ -540,7 +561,7 @@ def run_download_worker(payload):
                         })
                     save_state_locked(force=True)
             else:
-                # Preserve staging dir on error too so Retry resumes instead of restarting at 0%!
+                # Preserve staging dir on error so Retry resumes instead of restarting at 0%!
                 with STATE_LOCK:
                     if job_id in JOBS:
                         JOBS[job_id].update({
@@ -673,7 +694,7 @@ class DloaderHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"ok": False, "error": "Missing URL"})
                 return
             try:
-                result = extract_media(url, body.get("headers"))
+                result = extract_media(url, body.get("headers"), proxy=body.get("proxy"))
                 self._send_json(200, result)
             except Exception as exc:
                 self._send_json(500, {"ok": False, "error": str(exc)[:200]})

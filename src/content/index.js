@@ -5,9 +5,11 @@
 
 import {
   DEFAULT_SETTINGS,
+  buildThumbnailOptions,
   createId,
   formatBytes,
   formatSpeed,
+  isIgnoredMediaUrl,
   resolutionToLabel
 } from '../shared/schema.js';
 
@@ -16,6 +18,7 @@ import {
   window.__dloaderContentLoaded = true;
 
   let inlineButtonEnabled = DEFAULT_SETTINGS.inlineButton;
+  let skipAdVideos = DEFAULT_SETTINGS.skipAdVideos;
   let dismissedForUrl = '';
   let activeHost = null;
   let activeShadow = null;
@@ -80,6 +83,28 @@ import {
     return Array.from(new Set(videos));
   }
 
+  const AD_TOKEN_RE = /(?:^|[^a-z])(ad|ads|advert|advertisement|sponsor|sponsored|promo|preroll|pre-roll|midroll|outstream|vast|vpaid|ima|exoclick|trafficjunky|trafficstars|tsyndicate|juicyads|doubleclick|googlesyndication|adserver|adunit|banner)(?:$|[^a-z])/i;
+
+  function isLikelyAdVideo(v) {
+    if (!skipAdVideos) return false;
+    const src = v.currentSrc || v.src || '';
+    if (src && isIgnoredMediaUrl(src, true)) return true;
+
+    const dur = v.duration;
+    if (Number.isFinite(dur) && dur > 0 && dur <= 35 && (v.muted || v.loop || v.autoplay)) {
+      return true;
+    }
+
+    // Inspect video + up to 5 parent containers for ad markers
+    let node = v;
+    for (let depth = 0; depth < 6 && node && node !== document.body; depth++) {
+      const sig = `${node.id || ''} ${typeof node.className === 'string' ? node.className : ''} ${node.getAttribute?.('aria-label') || ''} ${node.getAttribute?.('data-ad') || ''}`;
+      if (sig.trim() && AD_TOKEN_RE.test(sig)) return true;
+      node = node.parentElement;
+    }
+    return false;
+  }
+
   function isRealOpenVideo(v) {
     if (!v || !document.contains(v)) return false;
     const rect = v.getBoundingClientRect();
@@ -88,14 +113,23 @@ import {
 
     if (isYoutubeHost()) {
       if (!isYoutubeOpenVideoPage()) return false;
-      if (isYoutubeAdPlaying()) return false;
+      if (skipAdVideos && isYoutubeAdPlaying()) return false;
       return v.classList.contains('html5-main-video') || rect.width >= 320;
     }
 
-    // General sites: require real loaded media (skip silent hover preview thumbnails & short ad loops)
-    if (v.readyState < 2 && v.paused && v.currentTime === 0) return false;
+    if (isLikelyAdVideo(v)) return false;
+
+    // General sites: allow buffering/readyState >= 1 or explicit media/poster so mascot mounts immediately
+    const hasSource = Boolean(
+      v.currentSrc ||
+      v.src ||
+      v.poster ||
+      v.querySelector('source[src]')
+    );
+    if (!hasSource && v.readyState < 1) return false;
+
     const dur = v.duration;
-    if (Number.isFinite(dur) && dur > 0 && dur < 5) return false;
+    if (skipAdVideos && Number.isFinite(dur) && dur > 0 && dur < 5) return false;
     return true;
   }
 
@@ -104,18 +138,32 @@ import {
     const duration = Number.isFinite(v.duration) ? v.duration : 0;
     let score = rect.width * rect.height;
     if (!v.paused && !v.ended) score += 800000;
-    if (duration > 20) score += 1000000 + duration * 100;
+    if (duration > 35) score += 1000000 + duration * 100;
     if (v.currentTime > 0) score += 100000;
     if (v.classList.contains('html5-main-video')) score += 10000000;
     return score;
   }
 
   function findBestOpenVideo() {
-    if (!isYoutubeOpenVideoPage() || isYoutubeAdPlaying()) return null;
+    if (!isYoutubeOpenVideoPage()) return null;
+    if (skipAdVideos && isYoutubeAdPlaying()) return null;
     const candidates = getAllVideos().filter(isRealOpenVideo);
     if (candidates.length === 0) return null;
     candidates.sort((a, b) => scoreVideo(b) - scoreVideo(a));
     return candidates[0];
+  }
+
+  function resolveMediaUrl(raw) {
+    if (!raw || typeof raw !== 'string') return '';
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith('data:image/gif')) return '';
+    if (trimmed.startsWith('data:image/')) return trimmed;
+    try {
+      const abs = new URL(trimmed, window.location.href).href;
+      return abs.startsWith('http://') || abs.startsWith('https://') ? abs : '';
+    } catch {
+      return '';
+    }
   }
 
   function getCleanTitle() {
@@ -124,8 +172,28 @@ import {
       if (h1?.textContent?.trim()) return h1.textContent.trim();
     }
     const ogTitle = document.querySelector('meta[property="og:title"]')?.getAttribute('content');
-    const raw = (ogTitle || document.title || 'Video').trim();
+    const h1Title = document.querySelector('main h1, article h1, h1.title, h1')?.textContent?.trim();
+    const raw = (ogTitle || h1Title || document.title || 'Video').trim();
     return raw.replace(/^\(\d+\)\s*/, '').replace(/\s*[-|•]\s*YouTube$/i, '').trim() || 'Video';
+  }
+
+  function getJsonLdThumbnail() {
+    const scripts = document.querySelectorAll('script[type="application/ld+json"]');
+    for (const s of scripts) {
+      try {
+        const parsed = JSON.parse(s.textContent || '');
+        const list = Array.isArray(parsed) ? parsed : [parsed];
+        for (const item of list) {
+          const t = item?.thumbnailUrl || item?.thumbnail?.contentUrl || item?.image;
+          const candidate = Array.isArray(t) ? t[0] : (typeof t === 'object' ? t?.url : t);
+          const resolved = resolveMediaUrl(candidate);
+          if (resolved) return resolved;
+        }
+      } catch {
+        // ignore invalid JSON-LD
+      }
+    }
+    return '';
   }
 
   function getThumbnail(video) {
@@ -134,11 +202,57 @@ import {
       const vid = u.pathname.startsWith('/shorts/') ? u.pathname.split('/')[2] : u.searchParams.get('v');
       if (vid) return `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
     }
-    for (const sel of ['meta[property="og:image"]', 'meta[name="twitter:image"]', 'meta[property="twitter:image"]']) {
-      const content = document.querySelector(sel)?.getAttribute('content');
-      if (content && content.startsWith('http')) return content;
+    const metaSelectors = [
+      'meta[property="og:image"]',
+      'meta[property="og:image:secure_url"]',
+      'meta[name="twitter:image"]',
+      'meta[property="twitter:image"]',
+      'meta[itemprop="thumbnailUrl"]',
+      'link[rel="image_src"]'
+    ];
+    for (const sel of metaSelectors) {
+      const el = document.querySelector(sel);
+      const raw = el?.getAttribute('content') || el?.getAttribute('href');
+      const resolved = resolveMediaUrl(raw);
+      if (resolved) return resolved;
     }
-    if (video?.poster && video.poster.startsWith('http')) return video.poster;
+
+    const ldThumb = getJsonLdThumbnail();
+    if (ldThumb) return ldThumb;
+
+    const posterRaw = video?.poster || video?.getAttribute?.('poster') || video?.getAttribute?.('data-poster');
+    const posterUrl = resolveMediaUrl(posterRaw);
+    if (posterUrl) return posterUrl;
+
+    // Check player container poster image or CSS background-image
+    if (video?.parentElement) {
+      const container = video.closest('[class*="player"], [id*="player"], [class*="video"]') || video.parentElement;
+      const posterImg = container?.querySelector('img[class*="poster"], img[class*="thumb"], .vjs-poster img');
+      const pSrc = resolveMediaUrl(posterImg?.currentSrc || posterImg?.src || posterImg?.getAttribute?.('data-src'));
+      if (pSrc) return pSrc;
+      const bgPoster = container?.querySelector('[class*="poster"]');
+      if (bgPoster) {
+        const bg = getComputedStyle(bgPoster).backgroundImage || '';
+        const m = /url\(["']?([^"')]+)["']?\)/.exec(bg);
+        const bgUrl = resolveMediaUrl(m?.[1]);
+        if (bgUrl) return bgUrl;
+      }
+    }
+
+    // Last resort: capture live same-origin video frame via canvas
+    if (video && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = 320;
+        canvas.height = Math.round((video.videoHeight / video.videoWidth) * 320) || 180;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+        if (dataUrl && dataUrl.length > 1000) return dataUrl;
+      } catch {
+        // cross-origin canvas tainted; skip cleanly
+      }
+    }
     return '';
   }
 
@@ -240,7 +354,7 @@ import {
     // Clamp popover width & height so it never clips inside narrow streaming iframes
     const pop = activeShadow?.getElementById('dl-popover');
     if (pop) {
-      pop.style.width = `${Math.max(240, Math.min(316, window.innerWidth - right - 12))}px`;
+      pop.style.width = `${Math.max(260, Math.min(356, window.innerWidth - right - 12))}px`;
       const body = activeShadow.getElementById('dl-pop-body');
       if (body) {
         body.style.maxHeight = `${Math.max(140, Math.min(260, window.innerHeight - top - 165))}px`;
@@ -270,6 +384,7 @@ import {
     const titleEl = activeShadow.getElementById('dl-pop-title');
     const bestBtn = activeShadow.getElementById('dl-best-btn');
     const subsTabBtn = activeShadow.getElementById('dl-tab-subs');
+    const thumbTabBtn = activeShadow.getElementById('dl-tab-thumb');
     const bodyEl = activeShadow.getElementById('dl-pop-body');
 
     // Sync active tab visual
@@ -281,6 +396,7 @@ import {
       titleEl.textContent = getCleanTitle();
       bestBtn.style.display = 'none';
       subsTabBtn.style.display = 'none';
+      if (thumbTabBtn) thumbTabBtn.style.display = 'none';
       bodyEl.innerHTML = '<div class="empty-msg">Scanning video qualities…</div>';
       return;
     }
@@ -290,6 +406,7 @@ import {
     if (currentMedia.isDrm && (!currentMedia.formats || currentMedia.formats.length === 0)) {
       bestBtn.style.display = 'none';
       subsTabBtn.style.display = 'none';
+      if (thumbTabBtn) thumbTabBtn.style.display = 'none';
       bodyEl.innerHTML = `
         <div class="drm-box">
           <img src="${chrome.runtime.getURL('images/mascot-error.png')}" alt="" />
@@ -306,9 +423,12 @@ import {
     const videoFormats = formats.filter((f) => f.hasVideo !== false);
     const audioFormats = formats.filter((f) => f.hasVideo === false);
     const subs = currentMedia.subtitles || [];
+    const thumbOpts = buildThumbnailOptions(currentMedia);
 
     subsTabBtn.style.display = subs.length > 0 ? 'inline-flex' : 'none';
+    if (thumbTabBtn) thumbTabBtn.style.display = thumbOpts.length > 0 ? 'inline-flex' : 'none';
     if (popoverTab === 'subs' && subs.length === 0) popoverTab = 'video';
+    if (popoverTab === 'thumb' && thumbOpts.length === 0) popoverTab = 'video';
 
     bestBtn.style.display = videoFormats.length > 0 ? 'inline-flex' : 'none';
     if (videoFormats.length > 0) {
@@ -357,6 +477,42 @@ import {
         btn.innerHTML = DOWNLOAD_SVG;
         btn.addEventListener('click', async () => {
           await safeSendMessage({ action: 'DOWNLOAD_SUBTITLE', title: currentMedia.title, subtitle: sub });
+          btn.innerHTML = CHECK_SVG;
+          setTimeout(() => { btn.innerHTML = DOWNLOAD_SVG; }, 1500);
+        });
+
+        row.append(left, btn);
+        bodyEl.appendChild(row);
+      }
+    } else if (popoverTab === 'thumb') {
+      for (const thumb of thumbOpts) {
+        const row = document.createElement('div');
+        row.className = 'fmt-row';
+
+        const left = document.createElement('div');
+        left.className = 'fmt-left';
+        const lbl = document.createElement('span');
+        lbl.className = 'fmt-label';
+        lbl.style.width = 'auto';
+        lbl.textContent = thumb.label;
+        const meta = document.createElement('span');
+        meta.className = 'fmt-meta';
+        meta.textContent = thumb.meta;
+        left.append(lbl, meta);
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'fmt-btn';
+        btn.title = `Download ${thumb.label} thumbnail`;
+        btn.setAttribute('aria-label', btn.title);
+        btn.innerHTML = DOWNLOAD_SVG;
+        btn.addEventListener('click', async () => {
+          await safeSendMessage({
+            action: 'DOWNLOAD_THUMBNAIL',
+            title: currentMedia.title,
+            thumbnail: thumb,
+            headers: { referer: window.location.href, origin: window.location.origin }
+          });
           btn.innerHTML = CHECK_SVG;
           setTimeout(() => { btn.innerHTML = DOWNLOAD_SVG; }, 1500);
         });
@@ -513,7 +669,7 @@ import {
       .popover {
         display: none;
         margin-top: 8px;
-        width: 344px;
+        width: 356px;
         background: #1a1a1d;
         color: #f2f1ef;
         border: 1px solid rgba(255, 255, 255, 0.12);
@@ -580,7 +736,7 @@ import {
       }
       .tab-btn {
         height: 100%;
-        padding: 0 10px;
+        padding: 0 8px;
         border-radius: 4px;
         border: 1px solid transparent;
         background: transparent;
@@ -753,6 +909,7 @@ import {
           <button type="button" class="tab-btn active" data-tab="video">Video</button>
           <button type="button" class="tab-btn" data-tab="audio">Audio</button>
           <button id="dl-tab-subs" type="button" class="tab-btn" data-tab="subs">Subs</button>
+          <button id="dl-tab-thumb" type="button" class="tab-btn" data-tab="thumb">Thumb</button>
         </div>
         <button id="dl-best-btn" type="button" class="best-btn">${DOWNLOAD_SVG}<span class="btn-lbl">Best</span></button>
       </div>
@@ -817,9 +974,10 @@ import {
 
     const meta = {
       title: isTop ? getCleanTitle() : '',
-      thumbnail: isTop ? getThumbnail(best) : (best?.poster || ''),
+      thumbnail: isTop ? getThumbnail(best || videos[0]) : resolveMediaUrl(best?.poster || ''),
       duration: best && Number.isFinite(best.duration) ? best.duration : 0,
       isDrm: videos.some((v) => Boolean(v.mediaKeys)),
+      hasVideo: Boolean(best),
       subtitles: collectSubtitles(videos),
       pageUrl: isTop ? window.location.href : undefined
     };
@@ -827,8 +985,9 @@ import {
     if (isTop || best) {
       safeSendMessage({ action: 'PAGE_META_UPDATE', ...meta });
     }
-    if (videos.length > 0) {
-      reportDirectDomVideos(videos, { ...meta, title: meta.title || getCleanTitle() });
+    const cleanVideos = videos.filter((v) => !isLikelyAdVideo(v));
+    if (cleanVideos.length > 0) {
+      reportDirectDomVideos(cleanVideos, { ...meta, title: meta.title || getCleanTitle() });
     }
 
     if (inlineButtonEnabled && best) {
@@ -879,12 +1038,14 @@ import {
   if (isContextValid()) {
     chrome.storage.local.get('dloader_settings', (res) => {
       inlineButtonEnabled = res?.dloader_settings?.inlineButton ?? DEFAULT_SETTINGS.inlineButton;
+      skipAdVideos = res?.dloader_settings?.skipAdVideos ?? DEFAULT_SETTINGS.skipAdVideos;
       scanAndReportPage();
     });
 
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area === 'local' && changes.dloader_settings) {
         inlineButtonEnabled = changes.dloader_settings.newValue?.inlineButton ?? true;
+        skipAdVideos = changes.dloader_settings.newValue?.skipAdVideos ?? true;
         if (!inlineButtonEnabled) removeFloatingWidget();
         else scanAndReportPage();
       }
@@ -926,6 +1087,31 @@ import {
   document.addEventListener('loadedmetadata', (e) => {
     if (e.target?.tagName === 'VIDEO') requestAnimationFrame(scanAndReportPage);
   }, true);
+
+  document.addEventListener('loadeddata', (e) => {
+    if (e.target?.tagName === 'VIDEO') requestAnimationFrame(scanAndReportPage);
+  }, true);
+
+  document.addEventListener('canplay', (e) => {
+    if (e.target?.tagName === 'VIDEO') requestAnimationFrame(scanAndReportPage);
+  }, true);
+
+  // Watch dynamically mounted video players across SPAs and streaming sites
+  let domScanTimer = null;
+  if (typeof MutationObserver !== 'undefined' && document.documentElement) {
+    const domObs = new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        for (const node of m.addedNodes) {
+          if (node.nodeType === 1 && (node.tagName === 'VIDEO' || node.querySelector?.('video'))) {
+            clearTimeout(domScanTimer);
+            domScanTimer = setTimeout(scanAndReportPage, 250);
+            return;
+          }
+        }
+      }
+    });
+    domObs.observe(document.documentElement, { childList: true, subtree: true });
+  }
 
   window.addEventListener('scroll', () => {
     if (activeHost) requestAnimationFrame(positionFloatingWidget);

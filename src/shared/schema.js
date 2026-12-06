@@ -3,6 +3,8 @@
 export const DEFAULT_SETTINGS = {
   themeMode: 'dark',
   inlineButton: true,
+  skipAdVideos: true,
+  proxyUrl: '',
   threads: 8,
   minSizeBytes: 512 * 1024 // 512 KB default to skip tiny ads & previews
 };
@@ -121,24 +123,84 @@ export function stripByteRangeParams(rawUrl) {
   }
 }
 
-export function isIgnoredMediaUrl(url) {
+export function isIgnoredMediaUrl(url, skipAdVideos = true) {
   const lower = (url || '').toLowerCase();
   if (!lower.startsWith('http://') && !lower.startsWith('https://')) return true;
-  // Ignore common ad/tracking beacons & image sprites
-  const blockedPatterns = [
-    'doubleclick.net',
-    'googlesyndication.com',
-    'googleadservices.com',
+  // Always skip pure telemetry/tracking beacons
+  const trackingPatterns = [
     'google-analytics.com',
     'facebook.com/tr',
-    '/ad/',
-    '/ads/',
-    'adservice.',
     'analytics.',
     'pixel.',
     'telemetry.'
   ];
-  return blockedPatterns.some((p) => lower.includes(p));
+  if (trackingPatterns.some((p) => lower.includes(p))) return true;
+  if (!skipAdVideos) return false;
+
+  // Video ad networks, VAST/VPAID, pre-roll & outstream ad streams
+  const adPatterns = [
+    'doubleclick.net',
+    'googlesyndication.com',
+    'googleadservices.com',
+    'imasdk.googleapis.com',
+    'exoclick.com',
+    'exosrv.com',
+    'trafficjunky.',
+    'trafficstars.',
+    'tsyndicate.com',
+    'juicyads.com',
+    'adserver.',
+    'adservice.',
+    'adnxs.com',
+    'spotxchange.com',
+    'springserve.com',
+    'innovid.com',
+    'teads.tv',
+    'taboola.com',
+    'outbrain.com',
+    'mgid.com',
+    'vpaid',
+    'preroll',
+    'pre-roll',
+    'midroll',
+    'outstream',
+    '/vast',
+    '/ad/',
+    '/ads/',
+    'ad_break',
+    'adunit'
+  ];
+  return adPatterns.some((p) => lower.includes(p));
+}
+
+export function buildThumbnailOptions(media) {
+  if (!media) return [];
+  const rawThumb = media.thumbnail || '';
+  const srcUrl = media.sourceUrl || '';
+
+  // YouTube videos get crisp Max Res (1280x720) + HD (480x360) options
+  const ytMatch = /(?:youtube\.com\/(?:watch\?.*v=|shorts\/|embed\/)|youtu\.be\/|i\.ytimg\.com\/vi\/)([a-zA-Z0-9_-]{11})/.exec(
+    `${srcUrl} ${rawThumb}`
+  );
+  if (ytMatch) {
+    const vid = ytMatch[1];
+    return [
+      { label: 'Max Res', meta: 'JPG · 1280×720', ext: 'jpg', url: `https://i.ytimg.com/vi/${vid}/maxresdefault.jpg`, fallbackUrl: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg` },
+      { label: 'Standard HD', meta: 'JPG · 480×360', ext: 'jpg', url: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg` }
+    ];
+  }
+
+  if (!rawThumb) return [];
+  if (rawThumb.startsWith('data:image/')) {
+    return [{ label: 'Video Frame', meta: 'JPG · Frame capture', ext: 'jpg', url: rawThumb }];
+  }
+  const cleanUrl = rawThumb.startsWith('//') ? `https:${rawThumb}` : rawThumb;
+  if (!cleanUrl.startsWith('http://') && !cleanUrl.startsWith('https://')) return [];
+  const extMatch = /\.(jpe?g|png|webp)(?:[?#]|$)/i.exec(cleanUrl);
+  const ext = extMatch ? extMatch[1].toLowerCase().replace('jpeg', 'jpg') : 'jpg';
+  return [
+    { label: 'Cover Image', meta: `${ext.toUpperCase()} · Original`, ext, url: cleanUrl }
+  ];
 }
 
 export function guessExtFromContentType(contentType, url = '') {

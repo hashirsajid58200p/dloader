@@ -204,7 +204,7 @@ export function mergeMediaList(items, enriched) {
   function pruneAndSortFormats(list) {
     const hasResolvedVideo = list.some((f) => f.hasVideo !== false && (f.height || 0) > 0);
     const filtered = hasResolvedVideo
-      ? list.filter((f) => !(f.hasVideo !== false && !(f.height || 0) && /^(hls|hls stream|auto)$/i.test(f.label || '')))
+      ? list.filter((f) => !(f.hasVideo !== false && !(f.height || 0) && /^(hls|hls stream|auto|mp4|webm|video|mkv|hd)$/i.test((f.label || '').trim())))
       : list;
     return filtered.sort(
       (a, b) => qualityRank(b.height, b.bandwidth, b.hasVideo !== false) - qualityRank(a.height, a.bandwidth, a.hasVideo !== false)
@@ -464,7 +464,8 @@ async function processDetectedResponse(details) {
   const { tabId, url, responseHeaders, statusCode, requestId } = details;
   if (tabId == null || tabId < 0) return;
   if (statusCode && (statusCode < 200 || statusCode >= 400)) return;
-  if (isIgnoredMediaUrl(url)) return;
+  const settings = await getSettings();
+  if (isIgnoredMediaUrl(url, settings.skipAdVideos !== false)) return;
 
   const contentType = getHeader(responseHeaders, 'content-type').toLowerCase();
   const contentLength = parseInt(getHeader(responseHeaders, 'content-length') || '0', 10) || 0;
@@ -621,8 +622,15 @@ export function initSniffer() {
     if (details.tabId < 0) return;
     const referer = getHeader(details.requestHeaders, 'referer');
     const origin = getHeader(details.requestHeaders, 'origin');
-    if (referer || origin) {
-      rememberRequestHeaders(details.requestId, { referer, origin });
+    const userAgent = getHeader(details.requestHeaders, 'user-agent');
+    const cookie = getHeader(details.requestHeaders, 'cookie');
+    if (referer || origin || userAgent || cookie) {
+      rememberRequestHeaders(details.requestId, {
+        ...(referer ? { referer } : {}),
+        ...(origin ? { origin } : {}),
+        ...(userAgent ? { 'user-agent': userAgent } : {}),
+        ...(cookie ? { cookie } : {})
+      });
     }
   };
 

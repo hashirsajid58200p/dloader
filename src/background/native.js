@@ -69,6 +69,10 @@ function ensureHttpJobPoller() {
       if (j.status === 'completed') {
         downloadHandlers.delete(jobId);
         handler.onComplete?.(j);
+      } else if (j.status === 'fallback_browser') {
+        downloadHandlers.delete(jobId);
+        httpJson('/api/cancel', { method: 'POST', body: { jobId }, timeoutMs: 2000 }).catch(() => {});
+        handler.onFallbackBrowser?.(j.error || 'Switching to Browser Engine');
       } else if (j.status === 'error') {
         downloadHandlers.delete(jobId);
         handler.onError?.(j.error || 'Download failed');
@@ -209,7 +213,7 @@ export function getCachedNativeStatus() {
   return statusCache;
 }
 
-export async function extractViaNative(url, headers = {}) {
+export async function extractViaNative(url, headers = {}, proxy = '') {
   const status = await pingNativeHost(false);
   if (!status.connected) return null;
 
@@ -217,11 +221,11 @@ export async function extractViaNative(url, headers = {}) {
   if (status.transport === 'http') {
     resp = await httpJson('/api/extract', {
       method: 'POST',
-      body: { url, headers },
-      timeoutMs: 32000
+      body: { url, headers, proxy: proxy || '' },
+      timeoutMs: 25000
     });
   } else {
-    resp = await sendStdioRpc({ action: 'EXTRACT', url, headers }, 32000);
+    resp = await sendStdioRpc({ action: 'EXTRACT', url, headers }, 25000);
   }
 
   if (!resp?.ok || !resp.media) return null;
@@ -240,7 +244,7 @@ export async function extractViaNative(url, headers = {}) {
   };
 }
 
-export async function startNativeDownload({ jobId, url, filename, title, host, format, headers, threads }, callbacks) {
+export async function startNativeDownload({ jobId, url, filename, title, host, format, headers, proxy, threads }, callbacks) {
   const status = await pingNativeHost(false);
   if (!status.connected) return false;
 
@@ -248,7 +252,7 @@ export async function startNativeDownload({ jobId, url, filename, title, host, f
     downloadHandlers.set(jobId, { ...callbacks, transport: 'http' });
     const res = await httpJson('/api/download', {
       method: 'POST',
-      body: { jobId, url, filename, title, host, format, headers, threads: threads || 8 },
+      body: { jobId, url, filename, title, host, format, headers, proxy: proxy || '', threads: threads || 8 },
       timeoutMs: 5000
     });
     if (!res?.ok) {

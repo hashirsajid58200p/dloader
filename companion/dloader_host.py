@@ -289,19 +289,30 @@ def handle_ping(msg):
     })
 
 
-def build_ytdlp_base_args(headers=None):
+def build_ytdlp_base_args(headers=None, proxy=None):
     args = ["yt-dlp", "--no-playlist", "--no-warnings"]
     if shutil.which("node"):
         args += ["--js-runtimes", "node", "--remote-components", "ejs:github"]
     elif shutil.which("deno"):
         args += ["--js-runtimes", "deno", "--remote-components", "ejs:github"]
+
+    clean_proxy = (proxy or "").strip()
+    if clean_proxy and re.match(r"^(https?|socks4a?|socks5h?)://", clean_proxy, re.I):
+        args += ["--proxy", clean_proxy]
+
     if headers:
         ref = headers.get("referer") or headers.get("Referer")
         org = headers.get("origin") or headers.get("Origin")
+        ua = headers.get("user-agent") or headers.get("User-Agent")
+        cookie = headers.get("cookie") or headers.get("Cookie")
         if ref:
             args += ["--add-header", f"Referer:{ref}"]
         if org:
             args += ["--add-header", f"Origin:{org}"]
+        if ua:
+            args += ["--add-header", f"User-Agent:{ua}"]
+        if cookie:
+            args += ["--add-header", f"Cookie:{cookie}"]
     return args
 
 

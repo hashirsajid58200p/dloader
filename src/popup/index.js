@@ -2,6 +2,7 @@
 
 import {
   DEFAULT_SETTINGS,
+  buildThumbnailOptions,
   formatBytes,
   formatDuration,
   formatEta,
@@ -52,6 +53,8 @@ const els = {
 
   settingTheme: document.getElementById('setting-theme'),
   settingInline: document.getElementById('setting-inline'),
+  settingSkipAds: document.getElementById('setting-skip-ads'),
+  settingProxy: document.getElementById('setting-proxy'),
   settingEngineStatus: document.getElementById('setting-engine-status'),
   settingEngineCheck: document.getElementById('setting-engine-check'),
   settingMinSize: document.getElementById('setting-min-size'),
@@ -192,6 +195,7 @@ function renderVideos() {
     if (media.thumbnail) {
       const thumbImg = document.createElement('img');
       thumbImg.src = media.thumbnail;
+      thumbImg.referrerPolicy = 'no-referrer';
       thumbImg.alt = '';
       thumbImg.className = 'w-full h-full object-cover';
       thumbImg.addEventListener('error', () => {
@@ -283,13 +287,15 @@ function renderVideos() {
       continue;
     }
 
-    // Segmented Video | Audio | Subs tab bar + 1-click Best button
+    // Segmented Video | Audio | Subs | Thumb tab bar + 1-click Best button
     const videoFormats = (media.formats || []).filter((f) => f.hasVideo !== false);
     const audioFormats = (media.formats || []).filter((f) => f.hasVideo === false);
     const subsList = Array.isArray(media.subtitles) ? media.subtitles : [];
+    const thumbList = buildThumbnailOptions(media);
 
     let cardTab = mediaActiveTab.get(media.id) || (videoFormats.length > 0 ? 'video' : 'audio');
     if (cardTab === 'subs' && subsList.length === 0) cardTab = 'video';
+    if (cardTab === 'thumb' && thumbList.length === 0) cardTab = 'video';
     if (cardTab === 'audio' && audioFormats.length === 0) cardTab = 'video';
 
     const tabBar = document.createElement('div');
@@ -301,7 +307,8 @@ function renderVideos() {
     const tabDefs = [
       { id: 'video', label: 'Video', count: videoFormats.length },
       ...(audioFormats.length > 0 ? [{ id: 'audio', label: 'Audio', count: audioFormats.length }] : []),
-      ...(subsList.length > 0 ? [{ id: 'subs', label: 'Subs', count: subsList.length }] : [])
+      ...(subsList.length > 0 ? [{ id: 'subs', label: 'Subs', count: subsList.length }] : []),
+      ...(thumbList.length > 0 ? [{ id: 'thumb', label: 'Thumb', count: thumbList.length }] : [])
     ];
 
     for (const t of tabDefs) {
@@ -309,8 +316,8 @@ function renderVideos() {
       tb.type = 'button';
       const active = cardTab === t.id;
       tb.className = active
-        ? 'h-full px-2.5 rounded-sm bg-surface border border-line-strong text-[11px] font-medium text-ink inline-flex items-center justify-center leading-none transition-colors'
-        : 'h-full px-2.5 rounded-sm border border-transparent text-[11px] font-medium text-ink-muted hover:text-ink inline-flex items-center justify-center leading-none transition-colors';
+        ? 'h-full px-2 rounded-sm bg-surface border border-line-strong text-[11px] font-medium text-ink inline-flex items-center justify-center leading-none transition-colors'
+        : 'h-full px-2 rounded-sm border border-transparent text-[11px] font-medium text-ink-muted hover:text-ink inline-flex items-center justify-center leading-none transition-colors';
       tb.textContent = t.label;
       tb.addEventListener('click', () => {
         mediaActiveTab.set(media.id, t.id);
@@ -343,7 +350,7 @@ function renderVideos() {
 
     card.appendChild(tabBar);
 
-    // Format / Subtitle rows for selected card tab
+    // Format / Subtitle / Thumbnail rows for selected card tab
     const formatsWrap = document.createElement('div');
     formatsWrap.className = 'border-t border-line divide-y divide-line';
 
@@ -366,11 +373,54 @@ function renderVideos() {
 
         const dlBtn = document.createElement('button');
         dlBtn.type = 'button';
-        dlBtn.className = 'dl-btn dl-btn-sm dl-btn-primary';
-        dlBtn.innerHTML = '<span class="icon-[lucide--download] w-3.5 h-3.5"></span><span class="dl-btn-label">Save</span>';
+        dlBtn.title = `Download ${sub.label || 'subtitles'}`;
+        dlBtn.ariaLabel = dlBtn.title;
+        dlBtn.className = 'dl-btn dl-btn-icon-sm dl-btn-primary';
+        dlBtn.innerHTML = '<span class="icon-[lucide--download] w-3.5 h-3.5"></span>';
         dlBtn.addEventListener('click', async () => {
           await sendMsg({ action: 'DOWNLOAD_SUBTITLE', title: media.title, subtitle: sub });
           showToast('Subtitle saved');
+        });
+
+        row.append(left, dlBtn);
+        formatsWrap.appendChild(row);
+      }
+      card.appendChild(formatsWrap);
+      container.appendChild(card);
+      continue;
+    }
+
+    if (cardTab === 'thumb') {
+      for (const thumb of thumbList) {
+        const row = document.createElement('div');
+        row.className = 'h-11 px-3 flex items-center justify-between gap-2 hover:bg-raised transition-colors';
+
+        const left = document.createElement('div');
+        left.className = 'flex items-center gap-2 min-w-0 flex-1';
+        const icon = document.createElement('span');
+        icon.className = 'icon-[lucide--image] w-3.5 h-3.5 text-ink-muted shrink-0';
+        const lbl = document.createElement('span');
+        lbl.className = 'text-[12px] font-medium text-ink leading-none whitespace-nowrap';
+        lbl.textContent = thumb.label;
+        const meta = document.createElement('span');
+        meta.className = 'text-[11px] font-mono text-ink-muted leading-none truncate';
+        meta.textContent = thumb.meta;
+        left.append(icon, lbl, meta);
+
+        const dlBtn = document.createElement('button');
+        dlBtn.type = 'button';
+        dlBtn.title = `Download ${thumb.label} thumbnail`;
+        dlBtn.ariaLabel = dlBtn.title;
+        dlBtn.className = 'dl-btn dl-btn-icon-sm dl-btn-primary';
+        dlBtn.innerHTML = '<span class="icon-[lucide--download] w-3.5 h-3.5"></span>';
+        dlBtn.addEventListener('click', async () => {
+          const resp = await sendMsg({
+            action: 'DOWNLOAD_THUMBNAIL',
+            title: media.title,
+            thumbnail: thumb,
+            headers: media.headers || {}
+          });
+          showToast(resp?.success ? 'Thumbnail saved' : (resp?.error || 'Download failed'));
         });
 
         row.append(left, dlBtn);
@@ -391,10 +441,10 @@ function renderVideos() {
       row.className = 'h-11 px-3 flex items-center justify-between gap-2 hover:bg-raised transition-colors';
 
       const left = document.createElement('div');
-      left.className = 'flex items-center gap-1.5 min-w-0 flex-1 tabular-nums';
+      left.className = 'flex items-center gap-2 min-w-0 flex-1 tabular-nums';
 
       const label = document.createElement('span');
-      label.className = 'text-[12px] font-medium text-ink leading-none whitespace-nowrap w-[58px] shrink-0';
+      label.className = 'text-[12px] font-medium text-ink leading-none whitespace-nowrap w-[62px] shrink-0';
       label.textContent = fmt.label || 'Auto';
 
       const metaParts = [(fmt.ext || 'mp4').toUpperCase()];
@@ -408,24 +458,12 @@ function renderVideos() {
 
       left.append(label, metaText);
 
-      const actions = document.createElement('div');
-      actions.className = 'flex items-center gap-2 shrink-0';
-
-      const copyBtn = document.createElement('button');
-      copyBtn.type = 'button';
-      copyBtn.title = 'Copy link';
-      copyBtn.ariaLabel = 'Copy link';
-      copyBtn.className = 'dl-btn dl-btn-icon-sm dl-btn-muted';
-      copyBtn.innerHTML = '<span class="icon-[lucide--copy] w-3.5 h-3.5"></span>';
-      copyBtn.addEventListener('click', async () => {
-        await navigator.clipboard.writeText(fmt.url);
-        showToast('Link copied');
-      });
-
       const dlBtn = document.createElement('button');
       dlBtn.type = 'button';
-      dlBtn.className = 'dl-btn dl-btn-sm dl-btn-primary';
-      dlBtn.innerHTML = '<span class="icon-[lucide--download] w-3.5 h-3.5"></span><span class="dl-btn-label">Save</span>';
+      dlBtn.title = `Download ${fmt.label || 'video'}`;
+      dlBtn.ariaLabel = dlBtn.title;
+      dlBtn.className = 'dl-btn dl-btn-icon-sm dl-btn-primary';
+      dlBtn.innerHTML = '<span class="icon-[lucide--download] w-3.5 h-3.5"></span>';
       dlBtn.addEventListener('click', async () => {
         dlBtn.disabled = true;
         const resp = await sendMsg({ action: 'START_DOWNLOAD', media, format: fmt });
@@ -439,8 +477,7 @@ function renderVideos() {
         }
       });
 
-      actions.append(copyBtn, dlBtn);
-      row.append(left, actions);
+      row.append(left, dlBtn);
       formatsWrap.appendChild(row);
     }
 
@@ -743,6 +780,12 @@ function renderSettings() {
   applyTheme(s.themeMode);
   els.settingTheme.setAttribute('aria-checked', String(s.themeMode !== 'light'));
   els.settingInline.setAttribute('aria-checked', String(s.inlineButton !== false));
+  if (els.settingSkipAds) {
+    els.settingSkipAds.setAttribute('aria-checked', String(s.skipAdVideos !== false));
+  }
+  if (els.settingProxy && document.activeElement !== els.settingProxy) {
+    els.settingProxy.value = s.proxyUrl || '';
+  }
   els.settingMinSize.value = String(s.minSizeBytes || DEFAULT_SETTINGS.minSizeBytes);
 
   document.querySelectorAll('.thread-opt').forEach((btn) => {
@@ -848,6 +891,29 @@ function wireEvents() {
   els.settingInline.addEventListener('click', () => {
     updateSetting({ inlineButton: !state.settings.inlineButton });
   });
+
+  if (els.settingSkipAds) {
+    els.settingSkipAds.addEventListener('click', () => {
+      updateSetting({ skipAdVideos: state.settings.skipAdVideos === false });
+    });
+  }
+
+  if (els.settingProxy) {
+    const saveProxy = () => {
+      const val = els.settingProxy.value.trim();
+      if (val !== (state.settings.proxyUrl || '')) {
+        updateSetting({ proxyUrl: val });
+        showToast(val ? 'Proxy saved' : 'Proxy cleared');
+      }
+    };
+    els.settingProxy.addEventListener('blur', saveProxy);
+    els.settingProxy.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        els.settingProxy.blur();
+      }
+    });
+  }
 
   document.querySelectorAll('.thread-opt').forEach((btn) => {
     btn.addEventListener('click', () => {
