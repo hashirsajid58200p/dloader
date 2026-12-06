@@ -665,7 +665,11 @@ function wireEvents() {
   });
 
   els.settingShortcuts.addEventListener('click', () => {
-    chrome.tabs.create({ url: 'chrome://extensions/shortcuts' });
+    if (navigator.userAgent.includes('Firefox')) {
+      showToast('Set shortcuts in about:addons');
+    } else {
+      chrome.tabs.create({ url: 'chrome://extensions/shortcuts' });
+    }
   });
 
   els.settingClearHistory.addEventListener('click', async () => {

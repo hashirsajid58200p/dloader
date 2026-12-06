@@ -1,4 +1,4 @@
-// Dloader — MV3 Background Service Worker Entry Point
+// Dloader — MV3 Background Entry Point (Chrome Service Worker + Firefox Event Page)
 
 import {
   DEFAULT_SETTINGS,
@@ -7,13 +7,22 @@ import {
 } from '../shared/schema.js';
 import { clearAllSessionRules, clearHeaderRules, registerHeaderRules } from './dnr.js';
 import {
-  clearTabMedia,
   getSettings,
   getTabMedia,
   initSniffer,
   setTabMeta,
   upsertTabMedia
 } from './sniffer.js';
+import {
+  cancelProcessorJob,
+  pauseProcessorJob,
+  resumeProcessorJob,
+  revokeProcessorBlob,
+  runProcessorJob
+} from '../engine/processor.js';
+
+// Compile-time target flag set by scripts/build.mjs (tree-shakes Mediabunny out of Chrome SW)
+const IS_FIREFOX = typeof __IS_FIREFOX__ !== 'undefined' ? __IS_FIREFOX__ : (typeof chrome.offscreen === 'undefined');
 
 const QUEUE_KEY = 'dloader_queue';
 const HISTORY_KEY = 'dloader_history';
@@ -22,7 +31,7 @@ const OFFSCREEN_URL = 'offscreen.html';
 
 let offscreenCreating = null;
 
-// Initialize network sniffer listeners synchronously on SW startup
+// Initialize network sniffer listeners synchronously on startup
 initSniffer();
 
 chrome.runtime.onInstalled.addListener(async () => {
@@ -33,7 +42,7 @@ chrome.runtime.onInstalled.addListener(async () => {
   await clearAllSessionRules();
 });
 
-// ----- Queue & History persistence (chrome.storage.session / local) -----
+// ----- Queue & History persistence -----
 
 async function getQueue() {
   const res = await chrome.storage.session.get(QUEUE_KEY);
@@ -76,9 +85,10 @@ async function addHistoryEntry(entry) {
   await chrome.storage.local.set({ [HISTORY_KEY]: history });
 }
 
-// ----- Offscreen document lifecycle (state-locked against double-create) -----
+// ----- Chrome Offscreen document lifecycle -----
 
 async function ensureOffscreenDocument() {
+  if (IS_FIREFOX || !chrome.offscreen) return;
   const contexts = await chrome.runtime.getContexts({
     contextTypes: ['OFFSCREEN_DOCUMENT'],
     documentUrls: [chrome.runtime.getURL(OFFSCREEN_URL)]
@@ -100,6 +110,32 @@ async function ensureOffscreenDocument() {
     await offscreenCreating;
   } finally {
     offscreenCreating = null;
+  }
+}
+
+async function saveProcessedBlob(jobId, { blobUrl, filename, sizeBytes }) {
+  try {
+    const downloadId = await chrome.downloads.download({
+      url: blobUrl,
+      filename,
+      saveAs: false,
+      conflictAction: 'uniquify'
+    });
+    await updateJob(jobId, {
+      downloadId,
+      filename,
+      totalBytes: sizeBytes || 0,
+      progress: 99,
+      status: 'downloading'
+    });
+    return { ok: true, downloadId };
+  } catch (err) {
+    await updateJob(jobId, {
+      status: 'error',
+      error: err?.message || 'Failed to save merged file'
+    });
+    await clearHeaderRules(jobId);
+    return { ok: false, error: err?.message };
   }
 }
 
@@ -140,7 +176,6 @@ async function startDownloadJob({ media, format }) {
   if (queue.length > 25) queue.length = 25;
   await saveQueue(queue);
 
-  // Register DNR Referer/Origin header rules so hotlink-protected CDNs don't return 403
   const targetUrls = [format.url, format.audioUrl, media.sourceUrl].filter(Boolean);
   await registerHeaderRules(jobId, targetUrls, media.headers || {});
 
@@ -163,7 +198,27 @@ async function startDownloadJob({ media, format }) {
     return { success: true, jobId };
   }
 
-  // HLS / DASH / Split video+audio → delegate to Offscreen Document
+  // Firefox MV3 Event Page runs processor directly in-process (no chrome.offscreen API)
+  if (IS_FIREFOX) {
+    runProcessorJob(
+      { jobId, filename, format, threads: settings.threads || 4 },
+      {
+        onProgress(id, data) {
+          updateJob(id, data).catch(() => {});
+        },
+        async onReadyForSave(id, payload) {
+          await saveProcessedBlob(id, payload);
+        },
+        async onError(id, error) {
+          await updateJob(id, { status: 'error', speedBps: 0, error });
+          await clearHeaderRules(id);
+        }
+      }
+    );
+    return { success: true, jobId };
+  }
+
+  // Chrome MV3 delegates HLS / DASH / Split video+audio to Offscreen Document
   try {
     await ensureOffscreenDocument();
     await chrome.runtime.sendMessage({
@@ -198,7 +253,18 @@ async function startSubtitleDownload(title, sub) {
   return { success: true, downloadId };
 }
 
-// Track native chrome.downloads progress & completion for direct + offscreen-finalized downloads
+function revokeBlob(jobId) {
+  if (IS_FIREFOX) {
+    revokeProcessorBlob(jobId);
+  } else {
+    chrome.runtime.sendMessage({
+      target: 'offscreen',
+      action: 'REVOKE_BLOB_URL',
+      jobId
+    }).catch(() => {});
+  }
+}
+
 chrome.downloads.onChanged.addListener(async (delta) => {
   const queue = await getQueue();
   const job = queue.find((j) => j.downloadId === delta.id);
@@ -217,12 +283,7 @@ chrome.downloads.onChanged.addListener(async (delta) => {
     if (completed) {
       await addHistoryEntry(completed);
     }
-    // Tell offscreen to revoke blob URL if it created one
-    chrome.runtime.sendMessage({
-      target: 'offscreen',
-      action: 'REVOKE_BLOB_URL',
-      jobId: job.id
-    }).catch(() => {});
+    revokeBlob(job.id);
   } else if (delta.state?.current === 'interrupted') {
     await updateJob(job.id, {
       status: 'error',
@@ -230,15 +291,10 @@ chrome.downloads.onChanged.addListener(async (delta) => {
       error: delta.error?.current || 'Download interrupted'
     });
     await clearHeaderRules(job.id);
-    chrome.runtime.sendMessage({
-      target: 'offscreen',
-      action: 'REVOKE_BLOB_URL',
-      jobId: job.id
-    }).catch(() => {});
+    revokeBlob(job.id);
   }
 });
 
-// Keyboard shortcut: Ctrl+Shift+D downloads highest quality video on the active tab
 chrome.commands.onCommand.addListener(async (command) => {
   if (command !== 'QUICK_DOWNLOAD') return;
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -248,8 +304,6 @@ chrome.commands.onCommand.addListener(async (command) => {
   if (!first) return;
   await startDownloadJob({ media: first, format: first.formats[0] });
 });
-
-// ----- Runtime message router (async/await + return true) -----
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || msg.target === 'offscreen') return false;
@@ -297,7 +351,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           try {
             await chrome.tabs.sendMessage(tabId, { action: 'COLLECT_PAGE_MEDIA' });
           } catch {
-            // Content script may not be loaded on chrome:// pages
+            // Content script not present on privileged pages
           }
           const media = await getTabMedia(tabId);
           sendResponse({ ok: true, media });
@@ -338,6 +392,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (job) {
           if (job.protocol === 'direct' && job.downloadId) {
             await chrome.downloads.pause(job.downloadId).catch(() => {});
+          } else if (IS_FIREFOX) {
+            pauseProcessorJob(job.id);
           } else {
             chrome.runtime.sendMessage({ target: 'offscreen', action: 'PAUSE_OFFSCREEN_JOB', jobId: job.id }).catch(() => {});
           }
@@ -353,6 +409,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (job) {
           if (job.protocol === 'direct' && job.downloadId) {
             await chrome.downloads.resume(job.downloadId).catch(() => {});
+          } else if (IS_FIREFOX) {
+            resumeProcessorJob(job.id);
           } else {
             chrome.runtime.sendMessage({ target: 'offscreen', action: 'RESUME_OFFSCREEN_JOB', jobId: job.id }).catch(() => {});
           }
@@ -369,7 +427,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           if (job.downloadId) {
             await chrome.downloads.cancel(job.downloadId).catch(() => {});
           }
-          chrome.runtime.sendMessage({ target: 'offscreen', action: 'CANCEL_OFFSCREEN_JOB', jobId: job.id }).catch(() => {});
+          if (IS_FIREFOX) {
+            cancelProcessorJob(job.id);
+          } else {
+            chrome.runtime.sendMessage({ target: 'offscreen', action: 'CANCEL_OFFSCREEN_JOB', jobId: job.id }).catch(() => {});
+          }
           await clearHeaderRules(job.id);
           await saveQueue(queue.filter((j) => j.id !== job.id));
         }
@@ -427,7 +489,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return;
       }
 
-      // ---- Offscreen progress & completion callbacks ----
       case 'OFFSCREEN_PROGRESS': {
         await updateJob(msg.jobId, {
           status: msg.status || 'downloading',
@@ -443,29 +504,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       case 'OFFSCREEN_READY_FOR_SAVE': {
-        try {
-          const downloadId = await chrome.downloads.download({
-            url: msg.blobUrl,
-            filename: msg.filename,
-            saveAs: false,
-            conflictAction: 'uniquify'
-          });
-          await updateJob(msg.jobId, {
-            downloadId,
-            filename: msg.filename,
-            totalBytes: msg.sizeBytes || 0,
-            progress: 99,
-            status: 'downloading'
-          });
-          sendResponse({ ok: true, downloadId });
-        } catch (err) {
-          await updateJob(msg.jobId, {
-            status: 'error',
-            error: err?.message || 'Failed to save merged file'
-          });
-          await clearHeaderRules(msg.jobId);
-          sendResponse({ ok: false, error: err?.message });
-        }
+        const res = await saveProcessedBlob(msg.jobId, {
+          blobUrl: msg.blobUrl,
+          filename: msg.filename,
+          sizeBytes: msg.sizeBytes
+        });
+        sendResponse(res);
         return;
       }
 

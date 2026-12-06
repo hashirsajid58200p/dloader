@@ -506,18 +506,29 @@ async function processDetectedResponse(details) {
 }
 
 export function initSniffer() {
-  chrome.webRequest.onSendHeaders.addListener(
-    (details) => {
-      if (details.tabId < 0) return;
-      const referer = getHeader(details.requestHeaders, 'referer');
-      const origin = getHeader(details.requestHeaders, 'origin');
-      if (referer || origin) {
-        rememberRequestHeaders(details.requestId, { referer, origin });
-      }
-    },
-    { urls: ['<all_urls>'] },
-    ['requestHeaders', 'extraHeaders']
-  );
+  const onSendHeadersListener = (details) => {
+    if (details.tabId < 0) return;
+    const referer = getHeader(details.requestHeaders, 'referer');
+    const origin = getHeader(details.requestHeaders, 'origin');
+    if (referer || origin) {
+      rememberRequestHeaders(details.requestId, { referer, origin });
+    }
+  };
+
+  // Chrome requires 'extraHeaders' for Referer/Origin; Firefox rejects 'extraHeaders'
+  try {
+    chrome.webRequest.onSendHeaders.addListener(
+      onSendHeadersListener,
+      { urls: ['<all_urls>'] },
+      ['requestHeaders', 'extraHeaders']
+    );
+  } catch {
+    chrome.webRequest.onSendHeaders.addListener(
+      onSendHeadersListener,
+      { urls: ['<all_urls>'] },
+      ['requestHeaders']
+    );
+  }
 
   chrome.webRequest.onHeadersReceived.addListener(
     (details) => {
