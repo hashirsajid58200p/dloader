@@ -111,7 +111,7 @@ function switchView(view) {
   els.backBtn.classList.toggle('flex', isSettings);
   els.headerLogo.classList.toggle('hidden', isSettings);
   els.rescanBtn.classList.toggle('hidden', isSettings);
-  els.settingsBtn.classList.toggle('text-accent', isSettings);
+  els.settingsBtn.classList.toggle('hidden', isSettings);
   els.headerTitle.textContent = isSettings ? 'Settings' : 'Dloader';
   els.bottomNav.classList.toggle('hidden', isSettings);
 
@@ -241,12 +241,15 @@ function renderVideos() {
     metaRow.textContent = headMeta;
     info.append(titleEl, metaRow);
 
+    const chevWrap = document.createElement('span');
+    chevWrap.className = 'w-7 h-7 rounded flex items-center justify-center text-ink-muted shrink-0';
     const chev = document.createElement('span');
     chev.className = isCardCollapsed
-      ? 'icon-[lucide--chevron-down] w-4 h-4 text-ink-muted shrink-0'
-      : 'icon-[lucide--chevron-up] w-4 h-4 text-ink-muted shrink-0';
+      ? 'icon-[lucide--chevron-down] w-4 h-4'
+      : 'icon-[lucide--chevron-up] w-4 h-4';
+    chevWrap.appendChild(chev);
 
-    head.append(thumbWrap, info, chev);
+    head.append(thumbWrap, info, chevWrap);
     card.appendChild(head);
 
     if (isCardCollapsed) {
@@ -290,10 +293,10 @@ function renderVideos() {
     if (cardTab === 'audio' && audioFormats.length === 0) cardTab = 'video';
 
     const tabBar = document.createElement('div');
-    tabBar.className = 'h-10 px-3 border-t border-line bg-bg/60 flex items-center justify-between gap-2';
+    tabBar.className = 'h-11 px-3 border-t border-line bg-bg/60 flex items-center justify-between gap-2';
 
     const tabGroup = document.createElement('div');
-    tabGroup.className = 'flex items-center gap-1';
+    tabGroup.className = 'h-7 p-0.5 rounded bg-raised border border-line flex items-center gap-0.5';
 
     const tabDefs = [
       { id: 'video', label: 'Video', count: videoFormats.length },
@@ -306,8 +309,8 @@ function renderVideos() {
       tb.type = 'button';
       const active = cardTab === t.id;
       tb.className = active
-        ? 'h-7 px-2.5 rounded-sm bg-raised border border-line-strong text-[11px] font-medium text-ink transition-colors'
-        : 'h-7 px-2.5 rounded-sm border border-transparent text-[11px] font-medium text-ink-muted hover:text-ink transition-colors';
+        ? 'h-full px-2.5 rounded-sm bg-surface border border-line-strong text-[11px] font-medium text-ink inline-flex items-center justify-center leading-none transition-colors'
+        : 'h-full px-2.5 rounded-sm border border-transparent text-[11px] font-medium text-ink-muted hover:text-ink inline-flex items-center justify-center leading-none transition-colors';
       tb.textContent = t.label;
       tb.addEventListener('click', () => {
         mediaActiveTab.set(media.id, t.id);
@@ -321,8 +324,8 @@ function renderVideos() {
     if (videoFormats.length > 0) {
       const bestBtn = document.createElement('button');
       bestBtn.type = 'button';
-      bestBtn.className = 'h-7 px-2.5 rounded-sm bg-accent hover:bg-accent-hover text-accent-fg text-[11px] font-medium inline-flex items-center gap-1 active:scale-[0.97] transition-[background-color,transform]';
-      bestBtn.innerHTML = `<span class="icon-[lucide--download] w-3 h-3"></span><span>Best ${videoFormats[0].label}</span>`;
+      bestBtn.className = 'h-7 px-2.5 rounded bg-accent hover:bg-accent-hover text-accent-fg text-[11px] font-medium inline-flex items-center justify-center gap-1.5 leading-none active:scale-[0.97] transition-[background-color,transform]';
+      bestBtn.innerHTML = `<span class="icon-[lucide--download] w-3.5 h-3.5"></span><span>Best ${videoFormats[0].label}</span>`;
       bestBtn.addEventListener('click', async () => {
         bestBtn.disabled = true;
         const resp = await sendMsg({ action: 'START_DOWNLOAD', media, format: videoFormats[0] });
@@ -363,7 +366,7 @@ function renderVideos() {
 
         const dlBtn = document.createElement('button');
         dlBtn.type = 'button';
-        dlBtn.className = 'h-7 px-2.5 rounded-sm bg-btn-bg hover:bg-btn-hover text-btn-fg text-[11px] font-medium active:scale-[0.97] transition-[background-color,transform]';
+        dlBtn.className = 'h-7 px-2.5 rounded bg-btn-bg hover:bg-btn-hover text-btn-fg text-[11px] font-medium inline-flex items-center justify-center leading-none active:scale-[0.97] transition-[background-color,transform]';
         dlBtn.textContent = 'Save';
         dlBtn.addEventListener('click', async () => {
           await sendMsg({ action: 'DOWNLOAD_SUBTITLE', title: media.title, subtitle: sub });
@@ -391,7 +394,7 @@ function renderVideos() {
       left.className = 'flex items-center gap-2 min-w-0 flex-1 tabular-nums';
 
       const label = document.createElement('span');
-      label.className = 'text-[12px] font-medium text-ink whitespace-nowrap w-[62px] shrink-0';
+      label.className = 'text-[12px] font-medium text-ink leading-none whitespace-nowrap w-[62px] shrink-0';
       label.textContent = fmt.label || 'Auto';
 
       const metaParts = [(fmt.ext || 'mp4').toUpperCase()];
@@ -400,19 +403,19 @@ function renderVideos() {
       if (sizeStr) metaParts.push(sizeStr);
 
       const metaText = document.createElement('span');
-      metaText.className = 'text-[11px] text-ink-muted font-mono truncate';
+      metaText.className = 'text-[11px] text-ink-muted font-mono leading-none truncate';
       metaText.textContent = metaParts.join(' · ');
 
       left.append(label, metaText);
 
       const actions = document.createElement('div');
-      actions.className = 'flex items-center gap-1 shrink-0';
+      actions.className = 'flex items-center gap-1.5 shrink-0';
 
       const copyBtn = document.createElement('button');
       copyBtn.type = 'button';
       copyBtn.title = 'Copy link';
       copyBtn.ariaLabel = 'Copy link';
-      copyBtn.className = 'w-7 h-7 rounded flex items-center justify-center text-ink-muted hover:text-ink hover:bg-raised-hover transition-colors';
+      copyBtn.className = 'w-7 h-7 rounded border border-line bg-raised flex items-center justify-center text-ink-muted hover:text-ink hover:bg-raised-hover transition-colors';
       copyBtn.innerHTML = '<span class="icon-[lucide--copy] w-3.5 h-3.5"></span>';
       copyBtn.addEventListener('click', async () => {
         await navigator.clipboard.writeText(fmt.url);
@@ -421,8 +424,8 @@ function renderVideos() {
 
       const dlBtn = document.createElement('button');
       dlBtn.type = 'button';
-      dlBtn.className = 'h-7 px-2.5 rounded bg-btn-bg hover:bg-btn-hover text-btn-fg text-[11px] font-medium inline-flex items-center gap-1 active:scale-[0.97] transition-[background-color,transform]';
-      dlBtn.innerHTML = '<span class="icon-[lucide--download] w-3 h-3"></span><span>Save</span>';
+      dlBtn.className = 'h-7 px-2.5 rounded bg-btn-bg hover:bg-btn-hover text-btn-fg text-[11px] font-medium inline-flex items-center justify-center gap-1.5 leading-none active:scale-[0.97] transition-[background-color,transform]';
+      dlBtn.innerHTML = '<span class="icon-[lucide--download] w-3.5 h-3.5"></span><span>Save</span>';
       dlBtn.addEventListener('click', async () => {
         dlBtn.disabled = true;
         const resp = await sendMsg({ action: 'START_DOWNLOAD', media, format: fmt });
@@ -472,7 +475,7 @@ function renderQueue() {
   container.replaceChildren();
 
   const jobs = state.queue || [];
-  const activeCount = jobs.filter((j) => j.status === 'downloading' || j.status === 'muxing' || j.status === 'paused').length;
+  const activeCount = jobs.filter((j) => j.status === 'downloading' || j.status === 'muxing' || j.status === 'paused' || j.status === 'waiting').length;
 
   els.queueBadge.textContent = String(activeCount);
   els.queueBadge.classList.toggle('hidden', activeCount === 0);
@@ -505,12 +508,13 @@ function renderQueue() {
     const isErr = job.status === 'error';
     const isMux = job.status === 'muxing';
     const isPaused = job.status === 'paused';
+    const isWaiting = job.status === 'waiting';
     const pct = Math.max(0, Math.min(100, Math.round(job.progress || 0)));
 
     const card = document.createElement('div');
     card.className = 'bg-surface border border-line rounded-lg p-3 flex flex-col gap-3 shrink-0';
 
-    // Top row: filename + percentage / status + controls
+    // Top row: filename + percentage / status + flush-right controls
     const top = document.createElement('div');
     top.className = 'flex items-center justify-between gap-2';
 
@@ -524,37 +528,37 @@ function renderQueue() {
     }
 
     const name = document.createElement('p');
-    name.className = 'text-[12px] font-medium text-ink truncate';
+    name.className = 'text-[12px] font-medium text-ink leading-none truncate';
     name.title = job.filename;
     name.textContent = job.filename;
     titleWrap.appendChild(name);
 
     const rightGroup = document.createElement('div');
-    rightGroup.className = 'flex items-center gap-1.5 shrink-0';
+    rightGroup.className = 'flex items-center gap-2 shrink-0';
 
     if (!isDone && !isErr) {
       const pctEl = document.createElement('span');
-      const pctTone = isMux ? 'text-gold' : (isPaused ? 'text-ink-muted' : 'text-accent');
-      pctEl.className = `text-[12px] font-mono font-semibold tabular-nums ${pctTone}`;
+      const pctTone = (isMux || isWaiting) ? 'text-gold' : (isPaused ? 'text-ink-muted' : 'text-accent');
+      pctEl.className = `text-[12px] font-mono font-semibold leading-none tabular-nums ${pctTone}`;
       pctEl.textContent = `${pct}%`;
       rightGroup.appendChild(pctEl);
     }
 
     const ctrl = document.createElement('div');
-    ctrl.className = 'flex items-center gap-0.5 shrink-0';
+    ctrl.className = 'flex items-center gap-1.5 shrink-0';
 
-    if (job.status === 'downloading' && job.engine !== 'native') {
+    if (job.status === 'downloading') {
       ctrl.appendChild(iconButton('pause', 'Pause', async () => {
         await sendMsg({ action: 'PAUSE_JOB', jobId: job.id });
       }));
-    } else if (isPaused && job.engine !== 'native') {
+    } else if (isPaused || isWaiting) {
       ctrl.appendChild(iconButton('play', 'Resume', async () => {
         await sendMsg({ action: 'RESUME_JOB', jobId: job.id });
-      }));
+      }, 'primary'));
     } else if (isErr) {
-      ctrl.appendChild(iconButton('rotate-cw', 'Retry', async () => {
+      ctrl.appendChild(iconButton('rotate-cw', 'Resume / Retry', async () => {
         await sendMsg({ action: 'RETRY_JOB', jobId: job.id });
-      }));
+      }, 'primary'));
     } else if (isDone && (job.filePath || job.downloadId)) {
       ctrl.appendChild(iconButton('folder-open', 'Show in folder', async () => {
         await sendMsg({ action: 'SHOW_DOWNLOAD', filePath: job.filePath, downloadId: job.downloadId });
@@ -571,7 +575,7 @@ function renderQueue() {
 
     if (isDone) {
       const meta = document.createElement('div');
-      meta.className = 'flex items-center justify-between text-[11px] font-mono tabular-nums text-ink-muted';
+      meta.className = 'flex items-center justify-between text-[11px] font-mono leading-none tabular-nums text-ink-muted';
       const leftMeta = document.createElement('span');
       leftMeta.className = 'text-positive';
       leftMeta.textContent = ['Saved', formatBytes(job.totalBytes)].filter(Boolean).join(' · ');
@@ -587,7 +591,7 @@ function renderQueue() {
       const fill = document.createElement('div');
       const stateCls = isErr
         ? 'is-error'
-        : (isPaused ? 'is-paused' : (isMux ? 'is-muxing' : 'is-active'));
+        : (isWaiting ? 'is-waiting' : (isPaused ? 'is-paused' : (isMux ? 'is-muxing' : 'is-active')));
       fill.className = `dl-fill ${stateCls}`;
       fill.style.width = `${Math.max(3, pct)}%`;
 
@@ -596,7 +600,7 @@ function renderQueue() {
 
       // Clean 2-column telemetry strip
       const foot = document.createElement('div');
-      foot.className = 'flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums';
+      foot.className = 'flex items-center justify-between gap-2 text-[11px] font-mono leading-none tabular-nums';
 
       const leftStat = document.createElement('span');
       const rightStat = document.createElement('span');
@@ -605,12 +609,23 @@ function renderQueue() {
       if (isErr) {
         leftStat.className = 'text-negative truncate font-sans';
         leftStat.textContent = job.error || 'Download failed';
+      } else if (isWaiting) {
+        leftStat.className = 'text-gold truncate';
+        leftStat.textContent = 'Waiting for internet…';
+        if (job.downloadedBytes > 0) {
+          rightStat.textContent = job.totalBytes > 0
+            ? `${formatBytes(job.downloadedBytes)} / ${formatBytes(job.totalBytes)}`
+            : formatBytes(job.downloadedBytes);
+        }
       } else if (isMux) {
         leftStat.className = 'text-gold';
         leftStat.textContent = 'Merging audio & video';
       } else if (isPaused) {
         leftStat.className = 'text-ink-muted';
-        leftStat.textContent = 'Paused';
+        leftStat.textContent = job.downloadedBytes > 0 && job.totalBytes > 0
+          ? `${formatBytes(job.downloadedBytes)} / ${formatBytes(job.totalBytes)}`
+          : 'Paused';
+        rightStat.textContent = 'Paused';
       } else {
         leftStat.className = 'text-ink-muted truncate';
         if (job.downloadedBytes > 0 && job.totalBytes > 0) {
@@ -706,12 +721,14 @@ const ICON_CLASS = {
   x: 'icon-[lucide--x]'
 };
 
-function iconButton(iconName, label, onClick) {
+function iconButton(iconName, label, onClick, variant = 'neutral') {
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.title = label;
   btn.ariaLabel = label;
-  btn.className = 'w-7 h-7 rounded flex items-center justify-center text-ink-secondary hover:text-ink hover:bg-raised transition-colors active:scale-95';
+  btn.className = variant === 'primary'
+    ? 'w-7 h-7 rounded bg-btn-bg hover:bg-btn-hover text-btn-fg flex items-center justify-center transition-colors active:scale-95'
+    : 'w-7 h-7 rounded bg-raised border border-line flex items-center justify-center text-ink-secondary hover:text-ink hover:bg-raised-hover transition-colors active:scale-95';
   const span = document.createElement('span');
   span.className = `${ICON_CLASS[iconName] || ''} w-3.5 h-3.5`;
   btn.appendChild(span);
@@ -731,6 +748,8 @@ function renderSettings() {
   document.querySelectorAll('.thread-opt').forEach((btn) => {
     const selected = Number(btn.dataset.threads) === Number(s.threads || 8);
     btn.classList.toggle('bg-surface', selected);
+    btn.classList.toggle('border', selected);
+    btn.classList.toggle('border-line-strong', selected);
     btn.classList.toggle('text-ink', selected);
     btn.classList.toggle('font-medium', selected);
     btn.classList.toggle('text-ink-muted', !selected);

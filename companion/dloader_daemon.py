@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """
 Dloader Localhost Companion Daemon (127.0.0.1:47921)
-Works seamlessly across Flatpak Firefox, Snap Firefox, Chrome, Brave, Edge, and Zen
-without Native Messaging sandbox restrictions.
+IDM-grade resumable download engine for Chrome, Brave, Edge, Firefox & Flatpak Firefox:
+- Persistent job state (~/.cache/dloader/state.json) surviving browser & PC restarts
+- Isolated per-job checkpoint staging (~/.cache/dloader/jobs/<job_id>) — zero .part clutter in ~/Downloads
+- True Pause & Resume anytime (--continue) with automatic signed-URL refresh
+- Network-drop detection ("waiting") + automatic background auto-resume when connectivity returns
+- ffprobe zero-corruption container verification & +faststart repair before completion
 """
 
 import json
@@ -16,7 +20,6 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-# Import shared helpers from dloader_host.py in the same directory
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from dloader_host import (
     build_ytdlp_base_args,
@@ -24,22 +27,81 @@ from dloader_host import (
     cleanup_staging_dir,
     get_download_dir,
     get_staging_dir,
+    get_state_file,
     get_tool_version,
     handle_open_path,
+    has_internet,
+    is_network_error,
     parse_float,
     parse_int,
     prune_old_staging_dirs,
     quality_tier,
     resolution_label,
+    verify_media_integrity,
 )
 
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("DLOADER_PORT", "47921"))
 
-JOBS = {}          # job_id -> dict
-PROCS = {}         # job_id -> subprocess.Popen
-STAGING_DIRS = {}  # job_id -> temp staging path
+JOBS = {}            # job_id -> public job dict
+PAYLOADS = {}        # job_id -> original download request payload (for true resume)
+PROCS = {}           # job_id -> subprocess.Popen
+STAGING_DIRS = {}    # job_id -> persistent staging directory
+PAUSED_IDS = set()   # job_ids intentionally paused by user
+CANCELED_IDS = set() # job_ids explicitly canceled/deleted by user
 STATE_LOCK = threading.Lock()
+LAST_SAVE_TS = 0.0
+
+
+def save_state_locked(force=False):
+    global LAST_SAVE_TS
+    now = time.time()
+    if not force and (now - LAST_SAVE_TS) < 1.5:
+        return
+    LAST_SAVE_TS = now
+    state_path = get_state_file()
+    tmp_path = f"{state_path}.tmp"
+    try:
+        snapshot = {
+            "jobs": JOBS,
+            "payloads": PAYLOADS,
+            "stagingDirs": STAGING_DIRS,
+        }
+        with open(tmp_path, "w", encoding="utf-8") as fh:
+            json.dump(snapshot, fh, ensure_ascii=False)
+        os.replace(tmp_path, state_path)
+    except Exception:
+        pass
+
+
+def load_persisted_state():
+    state_path = get_state_file()
+    if not os.path.isfile(state_path):
+        return
+    try:
+        with open(state_path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        raw_jobs = data.get("jobs") or {}
+        raw_payloads = data.get("payloads") or {}
+        raw_staging = data.get("stagingDirs") or {}
+        with STATE_LOCK:
+            for jid, job in raw_jobs.items():
+                if not isinstance(job, dict):
+                    continue
+                st = job.get("status")
+                # Any download interrupted by browser/OS restart restores safely as paused
+                if st in ("downloading", "muxing"):
+                    job["status"] = "paused"
+                    job["speedBps"] = 0
+                    job["eta"] = 0
+                JOBS[jid] = job
+                if jid in raw_payloads:
+                    PAYLOADS[jid] = raw_payloads[jid]
+                if jid in raw_staging:
+                    STAGING_DIRS[jid] = raw_staging[jid]
+            save_state_locked(force=True)
+    except Exception:
+        pass
 
 
 def is_allowed_origin(origin):
@@ -192,6 +254,28 @@ def extract_media(url, headers=None):
     }
 
 
+def terminate_proc_gracefully(proc, timeout=3.0):
+    if not proc or proc.poll() is not None:
+        return
+    try:
+        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+    except Exception:
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+    try:
+        proc.wait(timeout=timeout)
+    except Exception:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
+
 def run_download_worker(payload):
     job_id = payload["jobId"]
     url = payload.get("url", "")
@@ -201,19 +285,37 @@ def run_download_worker(payload):
     threads = max(2, min(16, int(payload.get("threads") or 8)))
 
     dl_dir = get_download_dir()
-    staging_dir = get_staging_dir(job_id)
     with STATE_LOCK:
+        staging_dir = STAGING_DIRS.get(job_id) or get_staging_dir(job_id)
+        os.makedirs(staging_dir, exist_ok=True)
         STAGING_DIRS[job_id] = staging_dir
+        prev_job = JOBS.get(job_id) or {}
+        best_pct = int(prev_job.get("progress") or 0)
+        last_bytes = int(prev_job.get("downloadedBytes") or 0)
+        last_total = int(prev_job.get("totalBytes") or 0)
+        PAUSED_IDS.discard(job_id)
+        CANCELED_IDS.discard(job_id)
+        save_state_locked(force=True)
+
     base_name = os.path.splitext(os.path.basename(filename))[0]
 
     cmd = build_ytdlp_base_args(headers)
     cmd += [
+        "--continue",
+        "--part",
         "--no-simulate",
         "--no-quiet",
         "--progress",
         "--newline",
         "--progress-delta", "0.25",
+        "--socket-timeout", "10",
+        "--retries", "4",
+        "--fragment-retries", "4",
+        "--abort-on-unavailable-fragments",
+        "--retry-sleep", "linear=1::1",
+        "--retry-sleep", "fragment:exp=1:4",
         "--concurrent-fragments", str(threads),
+        "--postprocessor-args", "Merger+ffmpeg:-movflags +faststart",
         "--progress-template",
         "DLOADER_PROG:%(progress.status)s|%(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(progress.fragment_index)s|%(progress.fragment_count)s",
         "--print", "after_move:DLOADER_FILE:%(filepath)s",
@@ -228,7 +330,7 @@ def run_download_worker(payload):
     is_dual_stream = False
 
     if shutil.which("aria2c") and protocol not in ("hls",):
-        cmd += ["--downloader", "aria2c", "--external-downloader-args", f"aria2c:-x {min(16, threads * 2)} -s {min(16, threads * 2)} -k 1M"]
+        cmd += ["--downloader", "aria2c", "--external-downloader-args", f"aria2c:-x {min(16, threads * 2)} -s {min(16, threads * 2)} -k 1M -c true"]
 
     if protocol in ("native_mp3", "mp3"):
         kbps = int((fmt.get("mp3Bitrate") or 192000) / 1000)
@@ -254,6 +356,7 @@ def run_download_worker(payload):
 
     cmd.append(url)
 
+    should_cleanup_staging = False
     try:
         env = os.environ.copy()
         env["PYTHONUNBUFFERED"] = "1"
@@ -271,10 +374,8 @@ def run_download_worker(payload):
 
         final_filepath = ""
         last_error = ""
-        last_bytes = 0
-        last_total = 0
+        all_errors = []
         stream_index = 0
-        best_pct = 0
 
         for raw_line in proc.stdout:
             line = raw_line.strip()
@@ -297,10 +398,13 @@ def run_download_worker(payload):
                     eta = parse_int(parts[6], 0)
                     seg_done = parse_int(parts[7], 0)
                     seg_tot = parse_int(parts[8], 0)
+                    if raw_pct <= 0.0 and seg_tot > 0 and seg_done > 0:
+                        raw_pct = min(99.0, (seg_done / seg_tot) * 100.0)
+                    elif raw_pct <= 0.0 and tot_b > 0 and dl_b > 0:
+                        raw_pct = min(99.0, (dl_b / tot_b) * 100.0)
                     last_bytes = max(last_bytes, dl_b)
                     last_total = max(last_total, tot_b)
 
-                    # Keep overall percentage strictly monotonic across video + audio streams
                     if is_dual_stream:
                         if stream_index <= 1:
                             mapped_pct = int(round(raw_pct * 0.85))
@@ -312,6 +416,8 @@ def run_download_worker(payload):
                     best_pct = max(best_pct, min(95, mapped_pct))
 
                     with STATE_LOCK:
+                        if job_id in PAUSED_IDS or job_id in CANCELED_IDS:
+                            continue
                         if job_id in JOBS:
                             if st == "finished":
                                 next_status = "downloading" if (is_dual_stream and stream_index <= 1) else "muxing"
@@ -325,74 +431,172 @@ def run_download_worker(payload):
                                     "totalBytes": tot_b or last_total,
                                     "segmentsDone": seg_done,
                                     "segmentsTotal": seg_tot,
+                                    "error": "",
                                     "updatedAt": time.time(),
                                 })
+                                save_state_locked(force=True)
                             else:
                                 JOBS[job_id].update({
                                     "status": "downloading",
                                     "progress": best_pct,
                                     "speedBps": int(spd),
                                     "eta": eta,
-                                    "downloadedBytes": dl_b,
-                                    "totalBytes": tot_b,
+                                    "downloadedBytes": max(dl_b, last_bytes),
+                                    "totalBytes": max(tot_b, last_total),
                                     "segmentsDone": seg_done,
                                     "segmentsTotal": seg_tot,
+                                    "error": "",
                                     "updatedAt": time.time(),
                                 })
+                                save_state_locked(force=False)
                 continue
 
             if "ERROR:" in line:
-                last_error = re.sub(r"^ERROR:\s*(\[[^\]]+\]\s*[^:]+:\s*)?", "", line)[:200]
+                cleaned = re.sub(r"^ERROR:\s*(\[[^\]]+\]\s*[^:]+:\s*)?", "", line)[:200]
+                last_error = cleaned
+                all_errors.append(cleaned)
+            elif "Retrying" in line or "Giving up" in line or "Connection" in line or "timed out" in line.lower():
+                all_errors.append(line[:200])
             elif "[Merger]" in line or "[ExtractAudio]" in line or "[VideoRemuxer]" in line:
                 best_pct = max(best_pct, 97)
                 with STATE_LOCK:
-                    if job_id in JOBS:
+                    if job_id in JOBS and job_id not in PAUSED_IDS and job_id not in CANCELED_IDS:
                         JOBS[job_id].update({"status": "muxing", "progress": best_pct, "speedBps": 0, "updatedAt": time.time()})
+                        save_state_locked(force=True)
 
         rc = proc.wait()
+
         with STATE_LOCK:
-            was_canceled = job_id not in PROCS
             PROCS.pop(job_id, None)
-            if was_canceled:
+            if job_id in CANCELED_IDS:
+                CANCELED_IDS.discard(job_id)
+                should_cleanup_staging = True
                 return
-            if rc == 0:
+            if job_id in PAUSED_IDS:
+                # Keep staging_dir & exact progress intact for later resume!
+                if job_id in JOBS:
+                    JOBS[job_id].update({
+                        "status": "paused",
+                        "progress": best_pct,
+                        "speedBps": 0,
+                        "eta": 0,
+                        "downloadedBytes": last_bytes,
+                        "totalBytes": last_total,
+                        "updatedAt": time.time(),
+                    })
+                    save_state_locked(force=True)
+                return
+
+        if rc == 0:
+            ok_media, integrity_err = verify_media_integrity(final_filepath)
+            if ok_media:
                 size = os.path.getsize(final_filepath) if (final_filepath and os.path.isfile(final_filepath)) else (last_total or last_bytes)
-                JOBS[job_id].update({
-                    "status": "completed",
-                    "progress": 100,
-                    "speedBps": 0,
-                    "eta": 0,
-                    "filePath": final_filepath,
-                    "filename": os.path.basename(final_filepath) if final_filepath else filename,
-                    "sizeBytes": size,
-                    "updatedAt": time.time(),
-                })
+                should_cleanup_staging = True
+                with STATE_LOCK:
+                    if job_id in JOBS:
+                        JOBS[job_id].update({
+                            "status": "completed",
+                            "progress": 100,
+                            "speedBps": 0,
+                            "eta": 0,
+                            "filePath": final_filepath,
+                            "filename": os.path.basename(final_filepath) if final_filepath else filename,
+                            "sizeBytes": size,
+                            "totalBytes": size,
+                            "downloadedBytes": size,
+                            "error": "",
+                            "updatedAt": time.time(),
+                        })
+                    STAGING_DIRS.pop(job_id, None)
+                    PAYLOADS.pop(job_id, None)
+                    save_state_locked(force=True)
             else:
-                JOBS[job_id].update({
-                    "status": "error",
-                    "speedBps": 0,
-                    "error": last_error or f"yt-dlp exited with code {rc}",
-                    "updatedAt": time.time(),
-                })
+                # Keep staging intact so user can resume/retry without losing data
+                with STATE_LOCK:
+                    if job_id in JOBS:
+                        JOBS[job_id].update({
+                            "status": "error",
+                            "speedBps": 0,
+                            "eta": 0,
+                            "error": integrity_err,
+                            "updatedAt": time.time(),
+                        })
+                    save_state_locked(force=True)
+        else:
+            joined_errs = " | ".join(all_errors[-5:]) or last_error
+            if is_network_error(joined_errs) or not has_internet(url):
+                # IDM-style network-drop protection: hold progress on disk & auto-resume when online!
+                with STATE_LOCK:
+                    if job_id in JOBS:
+                        JOBS[job_id].update({
+                            "status": "waiting",
+                            "progress": best_pct,
+                            "speedBps": 0,
+                            "eta": 0,
+                            "downloadedBytes": last_bytes,
+                            "totalBytes": last_total,
+                            "error": "Waiting for internet…",
+                            "updatedAt": time.time(),
+                        })
+                    save_state_locked(force=True)
+            else:
+                # Preserve staging dir on error too so Retry resumes instead of restarting at 0%!
+                with STATE_LOCK:
+                    if job_id in JOBS:
+                        JOBS[job_id].update({
+                            "status": "error",
+                            "progress": best_pct,
+                            "speedBps": 0,
+                            "eta": 0,
+                            "error": last_error or f"yt-dlp exited with code {rc}",
+                            "updatedAt": time.time(),
+                        })
+                    save_state_locked(force=True)
     except Exception as exc:
         with STATE_LOCK:
             PROCS.pop(job_id, None)
-            if job_id in JOBS:
+            if job_id in JOBS and job_id not in CANCELED_IDS and job_id not in PAUSED_IDS:
                 JOBS[job_id].update({
                     "status": "error",
                     "speedBps": 0,
                     "error": str(exc)[:200],
                     "updatedAt": time.time(),
                 })
+                save_state_locked(force=True)
     finally:
+        if should_cleanup_staging:
+            cleanup_staging_dir(staging_dir)
+
+
+def network_auto_resume_loop():
+    """Quietly monitors jobs in 'waiting' status and auto-resumes the moment connectivity returns."""
+    while True:
+        time.sleep(3.5)
+        to_resume = []
         with STATE_LOCK:
-            STAGING_DIRS.pop(job_id, None)
-        cleanup_staging_dir(staging_dir)
+            for jid, job in list(JOBS.items()):
+                if job.get("status") == "waiting" and jid not in PROCS and jid in PAYLOADS:
+                    to_resume.append((jid, PAYLOADS[jid]))
+
+        for jid, payload in to_resume:
+            if not has_internet(payload.get("url", "")):
+                continue
+            with STATE_LOCK:
+                job = JOBS.get(jid)
+                if not job or job.get("status") != "waiting" or jid in PROCS:
+                    continue
+                job.update({
+                    "status": "downloading",
+                    "error": "",
+                    "updatedAt": time.time(),
+                })
+                save_state_locked(force=True)
+            threading.Thread(target=run_download_worker, args=(payload,), daemon=True).start()
 
 
 class DloaderHandler(BaseHTTPRequestHandler):
     def log_message(self, _fmt, *_args):
-        return  # Keep systemd journal quiet
+        return
 
     def _check_origin(self):
         origin = self.headers.get("Origin", "")
@@ -482,11 +686,12 @@ class DloaderHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"ok": False, "error": "Missing jobId or url"})
                 return
             with STATE_LOCK:
-                # Prune very old finished entries beyond 40
                 if len(JOBS) > 40:
-                    finished = [k for k, v in JOBS.items() if v.get("status") in ("completed", "error")]
+                    finished = [k for k, v in JOBS.items() if v.get("status") == "completed"]
                     for k in finished[:-15]:
                         JOBS.pop(k, None)
+                        PAYLOADS.pop(k, None)
+                PAYLOADS[job_id] = dict(body)
                 JOBS[job_id] = {
                     "jobId": job_id,
                     "status": "downloading",
@@ -494,40 +699,104 @@ class DloaderHandler(BaseHTTPRequestHandler):
                     "speedBps": 0,
                     "eta": 0,
                     "downloadedBytes": 0,
-                    "totalBytes": 0,
+                    "totalBytes": int((body.get("format") or {}).get("sizeBytes") or 0),
                     "segmentsDone": 0,
                     "segmentsTotal": 0,
                     "filename": body.get("filename") or "video.mp4",
+                    "title": body.get("title") or body.get("filename") or "Video",
+                    "host": body.get("host") or "",
+                    "quality": (body.get("format") or {}).get("label") or "",
+                    "ext": (body.get("format") or {}).get("ext") or "mp4",
                     "filePath": "",
                     "sizeBytes": 0,
                     "error": "",
                     "updatedAt": time.time(),
                 }
+                save_state_locked(force=True)
             threading.Thread(target=run_download_worker, args=(body,), daemon=True).start()
+            self._send_json(200, {"ok": True, "jobId": job_id})
+            return
+
+        if self.path == "/api/pause":
+            job_id = body.get("jobId")
+            if not job_id:
+                self._send_json(400, {"ok": False, "error": "Missing jobId"})
+                return
+            with STATE_LOCK:
+                PAUSED_IDS.add(job_id)
+                proc = PROCS.get(job_id)
+                if job_id in JOBS:
+                    JOBS[job_id].update({
+                        "status": "paused",
+                        "speedBps": 0,
+                        "eta": 0,
+                        "error": "",
+                        "updatedAt": time.time(),
+                    })
+                    save_state_locked(force=True)
+            if proc:
+                terminate_proc_gracefully(proc, timeout=3.0)
+            self._send_json(200, {"ok": True, "jobId": job_id})
+            return
+
+        if self.path == "/api/resume":
+            job_id = body.get("jobId")
+            if not job_id:
+                self._send_json(400, {"ok": False, "error": "Missing jobId"})
+                return
+            with STATE_LOCK:
+                payload = PAYLOADS.get(job_id)
+                if not payload and body.get("url"):
+                    payload = dict(body)
+                    PAYLOADS[job_id] = payload
+                if not payload:
+                    self._send_json(404, {"ok": False, "error": "Job not found for resume"})
+                    return
+                if job_id in PROCS and PROCS[job_id].poll() is None:
+                    self._send_json(200, {"ok": True, "jobId": job_id})
+                    return
+                PAUSED_IDS.discard(job_id)
+                CANCELED_IDS.discard(job_id)
+                if job_id in JOBS:
+                    JOBS[job_id].update({
+                        "status": "downloading",
+                        "error": "",
+                        "updatedAt": time.time(),
+                    })
+                else:
+                    JOBS[job_id] = {
+                        "jobId": job_id,
+                        "status": "downloading",
+                        "progress": int(body.get("progress") or 0),
+                        "speedBps": 0,
+                        "eta": 0,
+                        "downloadedBytes": int(body.get("downloadedBytes") or 0),
+                        "totalBytes": int(body.get("totalBytes") or 0),
+                        "segmentsDone": 0,
+                        "segmentsTotal": 0,
+                        "filename": payload.get("filename") or "video.mp4",
+                        "filePath": "",
+                        "sizeBytes": 0,
+                        "error": "",
+                        "updatedAt": time.time(),
+                    }
+                save_state_locked(force=True)
+            threading.Thread(target=run_download_worker, args=(payload,), daemon=True).start()
             self._send_json(200, {"ok": True, "jobId": job_id})
             return
 
         if self.path == "/api/cancel":
             job_id = body.get("jobId")
             with STATE_LOCK:
+                CANCELED_IDS.add(job_id)
+                PAUSED_IDS.discard(job_id)
                 proc = PROCS.pop(job_id, None)
                 JOBS.pop(job_id, None)
+                PAYLOADS.pop(job_id, None)
                 staging_dir = STAGING_DIRS.pop(job_id, None)
-            if proc and proc.poll() is None:
-                try:
-                    os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-                except Exception:
-                    try:
-                        proc.terminate()
-                    except Exception:
-                        pass
-                try:
-                    proc.wait(timeout=2)
-                except Exception:
-                    try:
-                        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-                    except Exception:
-                        pass
+                save_state_locked(force=True)
+            if proc:
+                terminate_proc_gracefully(proc, timeout=2.0)
             if staging_dir:
                 cleanup_staging_dir(staging_dir)
             self._send_json(200, {"ok": True})
@@ -542,7 +811,11 @@ class DloaderHandler(BaseHTTPRequestHandler):
 
 
 def main():
-    prune_old_staging_dirs()
+    load_persisted_state()
+    with STATE_LOCK:
+        active_ids = list(JOBS.keys())
+    prune_old_staging_dirs(active_ids=active_ids)
+    threading.Thread(target=network_auto_resume_loop, daemon=True).start()
     ThreadingHTTPServer.allow_reuse_address = True
     server = ThreadingHTTPServer((HOST, PORT), DloaderHandler)
     try:

@@ -72,7 +72,11 @@ function ensureHttpJobPoller() {
       } else if (j.status === 'error') {
         downloadHandlers.delete(jobId);
         handler.onError?.(j.error || 'Download failed');
+      } else if (j.status === 'paused') {
+        downloadHandlers.delete(jobId);
+        handler.onProgress?.(j);
       } else {
+        // downloading | muxing | waiting (auto-resume keeps polling!)
         handler.onProgress?.(j);
       }
     }
@@ -236,7 +240,7 @@ export async function extractViaNative(url, headers = {}) {
   };
 }
 
-export async function startNativeDownload({ jobId, url, filename, format, headers, threads }, callbacks) {
+export async function startNativeDownload({ jobId, url, filename, title, host, format, headers, threads }, callbacks) {
   const status = await pingNativeHost(false);
   if (!status.connected) return false;
 
@@ -244,7 +248,7 @@ export async function startNativeDownload({ jobId, url, filename, format, header
     downloadHandlers.set(jobId, { ...callbacks, transport: 'http' });
     const res = await httpJson('/api/download', {
       method: 'POST',
-      body: { jobId, url, filename, format, headers, threads: threads || 8 },
+      body: { jobId, url, filename, title, host, format, headers, threads: threads || 8 },
       timeoutMs: 5000
     });
     if (!res?.ok) {
@@ -264,6 +268,47 @@ export async function startNativeDownload({ jobId, url, filename, format, header
   } catch {
     downloadHandlers.delete(jobId);
     return false;
+  }
+}
+
+export async function pauseNativeDownload(jobId) {
+  downloadHandlers.delete(jobId);
+  const status = await pingNativeHost(false);
+  if (!status.connected || status.transport !== 'http') return false;
+  const res = await httpJson('/api/pause', { method: 'POST', body: { jobId }, timeoutMs: 5000 });
+  return Boolean(res?.ok);
+}
+
+export async function resumeNativeDownload(jobId, fallbackPayload, callbacks) {
+  const status = await pingNativeHost(false);
+  if (!status.connected || status.transport !== 'http') return false;
+
+  downloadHandlers.set(jobId, { ...callbacks, transport: 'http' });
+  const res = await httpJson('/api/resume', {
+    method: 'POST',
+    body: { jobId, ...(fallbackPayload || {}) },
+    timeoutMs: 5000
+  });
+  if (!res?.ok) {
+    downloadHandlers.delete(jobId);
+    return false;
+  }
+  ensureHttpJobPoller();
+  return true;
+}
+
+export async function fetchNativeJobs() {
+  const status = await pingNativeHost(false);
+  if (!status.connected || status.transport !== 'http') return null;
+  const res = await httpJson('/api/jobs', { timeoutMs: 3000 });
+  return res?.ok ? res.jobs || {} : null;
+}
+
+export function attachNativeJobCallbacks(jobId, callbacks) {
+  if (statusCache.transport !== 'http') return;
+  if (!downloadHandlers.has(jobId)) {
+    downloadHandlers.set(jobId, { ...callbacks, transport: 'http' });
+    ensureHttpJobPoller();
   }
 }
 

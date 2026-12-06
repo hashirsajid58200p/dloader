@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/hashirsajid58200p/dloader/releases/tag/v3.2.0"><img src="https://img.shields.io/badge/release-v3.2.0-F05818?style=flat-square" alt="Release v3.2.0" /></a>
+  <a href="https://github.com/hashirsajid58200p/dloader/releases/tag/v3.3.0"><img src="https://img.shields.io/badge/release-v3.3.0-F05818?style=flat-square" alt="Release v3.3.0" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-10B981?style=flat-square" alt="License MIT" /></a>
   <img src="https://img.shields.io/badge/Manifest-V3%20(Chrome%20%26%20Firefox)-2563EB?style=flat-square" alt="Manifest V3" />
   <img src="https://img.shields.io/badge/Telemetry-Zero%20(100%25%20Local)-111112?style=flat-square" alt="Zero Telemetry" />
@@ -42,7 +42,7 @@
 | **Real MP3 &amp; Audio Extraction** | Exports `320k / 192k / 128k MP3` (with embedded artwork &amp; metadata in Native Mode, or client-side via `@mediabunny/mp3-encoder` in Browser Mode) plus original `M4A` audio and `.vtt` subtitles. |
 | **Floating Video Mascot Picker** | Injects a non-intrusive Shadow-DOM Dloader mascot directly over open videos (hidden on YouTube home feeds, hover previews, and ads) with a one-click Video / Audio / Subs format popover. |
 | **Flatpak-Safe Companion Daemon** | Runs a lightweight `127.0.0.1:47921` localhost companion (`systemd --user` service) so sandboxed **Flatpak Firefox**, Snap Firefox, Chrome, Brave, and Edge all get full-speed native disk writes without Native Messaging sandbox blocks. |
-| **Zero-Drop Background Downloads** | Displays live `%` directly on the extension icon badge, sends native OS desktop notifications on completion, and hosts browser-mode Firefox fallbacks inside the persistent Download Manager tab (`manager.html`). |
+| **IDM-Grade Pause, Resume &amp; Auto-Recovery** | True Pause &amp; Resume anytime (persisted in `~/.cache/dloader/state.json`, surviving browser/PC restarts), automatic `Waiting for internet…` recovery on Wi-Fi drops, isolated staging (zero `.part` clutter in `~/Downloads`), and `ffprobe` + `-movflags +faststart` zero-corruption verification. |
 
 ---
 
@@ -93,7 +93,7 @@ npm run build
 ```
 
 - **Chrome / Brave / Edge:** Open `chrome://extensions` → enable **Developer mode** → **Load unpacked** → select the repository root folder.
-- **Firefox / Flatpak Firefox:** Open `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on** → select the generated `dloader-3.2.0-firefox.zip` (or extract and load its `manifest.json`).
+- **Firefox / Flatpak Firefox:** Open `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on** → select the generated `dloader-3.3.0-firefox.zip` (or extract and load its `manifest.json`).
 
 ### 2. Install the Native Companion (Recommended for YouTube 4K &amp; Full Speed)
 

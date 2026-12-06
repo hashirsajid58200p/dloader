@@ -41,16 +41,16 @@ function renderEngine(status) {
   if (status?.connected) {
     const extras = [status.ytDlp ? `yt-dlp ${status.ytDlp}` : 'yt-dlp', status.aria2c ? 'aria2c' : null].filter(Boolean).join(' · ');
     els.enginePill.textContent = `Native · ${extras}`;
-    els.enginePill.className = 'h-8 px-3 rounded-md bg-raised border border-positive/30 text-[12px] text-positive font-mono inline-flex items-center';
+    els.enginePill.className = 'h-8 px-3 rounded bg-raised border border-positive/25 text-[12px] text-positive font-mono inline-flex items-center leading-none';
   } else {
     els.enginePill.textContent = 'Browser Mode (keep tab open for large HLS)';
-    els.enginePill.className = 'h-8 px-3 rounded-md bg-raised border border-line text-[12px] text-ink-secondary font-mono inline-flex items-center';
+    els.enginePill.className = 'h-8 px-3 rounded bg-raised border border-line text-[12px] text-ink-secondary font-mono inline-flex items-center leading-none';
   }
 }
 
 function renderQueue(jobs) {
   els.queue.replaceChildren();
-  const active = jobs.filter((j) => j.status === 'downloading' || j.status === 'muxing' || j.status === 'paused').length;
+  const active = jobs.filter((j) => j.status === 'downloading' || j.status === 'muxing' || j.status === 'paused' || j.status === 'waiting').length;
   els.queueCount.textContent = `${active} active · ${jobs.length} total`;
   document.title = active > 0 ? `(${active}) Dloader — Download Manager` : 'Dloader — Download Manager';
 
@@ -70,6 +70,7 @@ function renderQueue(jobs) {
     const isErr = job.status === 'error';
     const isMux = job.status === 'muxing';
     const isPaused = job.status === 'paused';
+    const isWaiting = job.status === 'waiting';
     const pct = Math.max(0, Math.min(100, Math.round(job.progress || 0)));
 
     const card = document.createElement('div');
@@ -88,7 +89,7 @@ function renderQueue(jobs) {
     }
 
     const title = document.createElement('p');
-    title.className = 'text-[13px] font-medium text-ink truncate';
+    title.className = 'text-[13px] font-medium text-ink leading-none truncate';
     title.title = job.filename;
     title.textContent = job.filename;
     titleWrap.appendChild(title);
@@ -98,8 +99,8 @@ function renderQueue(jobs) {
 
     if (!isDone && !isErr) {
       const pctEl = document.createElement('span');
-      const pctTone = isMux ? 'text-gold' : (isPaused ? 'text-ink-muted' : 'text-accent');
-      pctEl.className = `text-[13px] font-mono font-semibold tabular-nums mr-1 ${pctTone}`;
+      const pctTone = (isMux || isWaiting) ? 'text-gold' : (isPaused ? 'text-ink-muted' : 'text-accent');
+      pctEl.className = `text-[13px] font-mono font-semibold leading-none tabular-nums mr-1 ${pctTone}`;
       pctEl.textContent = `${pct}%`;
       actions.appendChild(pctEl);
     }
@@ -108,10 +109,10 @@ function renderQueue(jobs) {
       actions.appendChild(actionBtn('Open', () => sendMsg({ action: 'OPEN_DOWNLOAD', filePath: job.filePath, downloadId: job.downloadId }), 'primary'));
       actions.appendChild(actionBtn('Show in folder', () => sendMsg({ action: 'SHOW_DOWNLOAD', filePath: job.filePath, downloadId: job.downloadId })));
     } else if (isErr) {
-      actions.appendChild(actionBtn('Retry', () => sendMsg({ action: 'RETRY_JOB', jobId: job.id }), 'primary'));
-    } else if (job.status === 'downloading' && job.engine !== 'native') {
+      actions.appendChild(actionBtn('Resume', () => sendMsg({ action: 'RETRY_JOB', jobId: job.id }), 'primary'));
+    } else if (job.status === 'downloading') {
       actions.appendChild(actionBtn('Pause', () => sendMsg({ action: 'PAUSE_JOB', jobId: job.id })));
-    } else if (isPaused && job.engine !== 'native') {
+    } else if (isPaused || isWaiting) {
       actions.appendChild(actionBtn('Resume', () => sendMsg({ action: 'RESUME_JOB', jobId: job.id }), 'primary'));
     }
 
@@ -122,7 +123,7 @@ function renderQueue(jobs) {
 
     if (isDone) {
       const foot = document.createElement('div');
-      foot.className = 'flex items-center justify-between text-[12px] font-mono tabular-nums text-ink-muted';
+      foot.className = 'flex items-center justify-between text-[12px] font-mono leading-none tabular-nums text-ink-muted';
       const left = document.createElement('span');
       left.className = 'text-positive';
       left.textContent = ['Saved', formatBytes(job.totalBytes)].filter(Boolean).join(' · ');
@@ -136,14 +137,14 @@ function renderQueue(jobs) {
       const fill = document.createElement('div');
       const stateCls = isErr
         ? 'is-error'
-        : (isPaused ? 'is-paused' : (isMux ? 'is-muxing' : 'is-active'));
+        : (isWaiting ? 'is-waiting' : (isPaused ? 'is-paused' : (isMux ? 'is-muxing' : 'is-active')));
       fill.className = `dl-fill ${stateCls}`;
       fill.style.width = `${Math.max(3, pct)}%`;
       track.appendChild(fill);
       card.appendChild(track);
 
       const foot = document.createElement('div');
-      foot.className = 'flex items-center justify-between gap-3 text-[12px] font-mono tabular-nums';
+      foot.className = 'flex items-center justify-between gap-3 text-[12px] font-mono leading-none tabular-nums';
 
       const leftStat = document.createElement('span');
       const rightStat = document.createElement('span');
@@ -152,12 +153,23 @@ function renderQueue(jobs) {
       if (isErr) {
         leftStat.className = 'text-negative font-sans';
         leftStat.textContent = job.error || 'Download failed';
+      } else if (isWaiting) {
+        leftStat.className = 'text-gold';
+        leftStat.textContent = 'Waiting for internet — will auto-resume';
+        if (job.downloadedBytes > 0) {
+          rightStat.textContent = job.totalBytes > 0
+            ? `${formatBytes(job.downloadedBytes)} / ${formatBytes(job.totalBytes)}`
+            : formatBytes(job.downloadedBytes);
+        }
       } else if (isMux) {
         leftStat.className = 'text-gold';
         leftStat.textContent = 'Merging audio & video';
       } else if (isPaused) {
         leftStat.className = 'text-ink-muted';
-        leftStat.textContent = 'Paused';
+        leftStat.textContent = job.downloadedBytes > 0 && job.totalBytes > 0
+          ? `${formatBytes(job.downloadedBytes)} / ${formatBytes(job.totalBytes)}`
+          : 'Paused — saved on disk';
+        rightStat.textContent = 'Paused';
       } else {
         leftStat.className = 'text-ink-muted';
         const leftParts = [];
@@ -200,15 +212,15 @@ function renderHistory(items) {
     const left = document.createElement('div');
     left.className = 'min-w-0 flex-1';
     const name = document.createElement('p');
-    name.className = 'text-[13px] font-medium text-ink truncate';
+    name.className = 'text-[13px] font-medium text-ink leading-none truncate';
     name.textContent = item.filename;
     const meta = document.createElement('p');
-    meta.className = 'mt-0.5 text-[11px] font-mono tabular-nums text-ink-muted';
+    meta.className = 'mt-1.5 text-[11px] font-mono leading-none tabular-nums text-ink-muted';
     meta.textContent = [item.quality, formatBytes(item.sizeBytes), item.host].filter(Boolean).join(' · ');
     left.append(name, meta);
 
     const actions = document.createElement('div');
-    actions.className = 'flex items-center gap-1.5 shrink-0';
+    actions.className = 'flex items-center gap-2 shrink-0';
     if (item.filePath || item.downloadId) {
       actions.appendChild(actionBtn('Open', () => sendMsg({ action: 'OPEN_DOWNLOAD', filePath: item.filePath, downloadId: item.downloadId }), 'primary'));
       actions.appendChild(actionBtn('Folder', () => sendMsg({ action: 'SHOW_DOWNLOAD', filePath: item.filePath, downloadId: item.downloadId })));
@@ -222,11 +234,11 @@ function actionBtn(text, onClick, variant = 'neutral') {
   const b = document.createElement('button');
   b.type = 'button';
   if (variant === 'primary') {
-    b.className = 'h-7 px-2.5 rounded-md bg-btn-bg hover:bg-btn-hover text-btn-fg text-[11px] font-medium active:scale-[0.97] transition-[background-color,transform]';
+    b.className = 'h-8 px-3 rounded bg-btn-bg hover:bg-btn-hover text-btn-fg text-[12px] font-medium inline-flex items-center justify-center leading-none active:scale-[0.97] transition-[background-color,transform]';
   } else if (variant === 'danger') {
-    b.className = 'h-7 px-2.5 rounded-md bg-raised border border-line text-[11px] font-medium text-ink-secondary hover:text-negative transition-colors';
+    b.className = 'h-8 px-3 rounded bg-raised border border-line text-[12px] font-medium text-ink-secondary hover:text-negative inline-flex items-center justify-center leading-none transition-colors';
   } else {
-    b.className = 'h-7 px-2.5 rounded-md bg-raised border border-line text-[11px] font-medium text-ink hover:bg-raised-hover transition-colors';
+    b.className = 'h-8 px-3 rounded bg-raised border border-line text-[12px] font-medium text-ink hover:bg-raised-hover inline-flex items-center justify-center leading-none transition-colors';
   }
   b.textContent = text;
   b.addEventListener('click', onClick);

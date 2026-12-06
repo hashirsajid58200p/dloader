@@ -67,6 +67,13 @@ img {
   font-variant-numeric: tabular-nums;
 }
 
+/* Keep Iconify spans optically centered inside flex buttons */
+[class*="icon-["] {
+  display: inline-block;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
 .custom-scrollbar::-webkit-scrollbar {
   width: 8px;
 }
@@ -164,6 +171,10 @@ img {
 
 .dl-fill.is-paused {
   background-color: var(--text-muted);
+}
+
+.dl-fill.is-waiting {
+  background-color: var(--gold);
 }
 
 .dl-fill.is-error {

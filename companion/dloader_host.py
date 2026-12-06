@@ -10,11 +10,13 @@ import os
 import re
 import shutil
 import signal
+import socket
 import struct
 import subprocess
 import sys
 import threading
 import time
+from urllib.parse import urlparse
 
 STDOUT_LOCK = threading.Lock()
 ACTIVE_PROCS = {}  # job_id -> subprocess.Popen
@@ -54,17 +56,27 @@ def get_download_dir():
     return dl_dir
 
 
-def get_staging_root():
+def get_cache_root():
     if sys.platform == "win32":
         base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-        root = os.path.join(base, "Dloader", "tmp")
+        root = os.path.join(base, "Dloader")
     else:
         user = os.environ.get("USER") or os.environ.get("USERNAME")
         if user and os.path.isdir(f"/home/{user}"):
             base = f"/home/{user}/.cache"
         else:
             base = os.path.join(os.path.expanduser("~"), ".cache")
-        root = os.path.join(base, "dloader", "tmp")
+        root = os.path.join(base, "dloader")
+    os.makedirs(root, exist_ok=True)
+    return root
+
+
+def get_state_file():
+    return os.path.join(get_cache_root(), "state.json")
+
+
+def get_staging_root():
+    root = os.path.join(get_cache_root(), "jobs")
     os.makedirs(root, exist_ok=True)
     return root
 
@@ -81,16 +93,131 @@ def cleanup_staging_dir(path):
         shutil.rmtree(path, ignore_errors=True)
 
 
-def prune_old_staging_dirs(max_age_sec=86400):
+def prune_old_staging_dirs(active_ids=None, max_age_sec=7 * 86400):
     try:
+        keep = set(active_ids or [])
         root = get_staging_root()
         now = time.time()
         for entry in os.listdir(root):
+            if entry in keep:
+                continue
             full = os.path.join(root, entry)
             if os.path.isdir(full) and (now - os.path.getmtime(full)) > max_age_sec:
                 shutil.rmtree(full, ignore_errors=True)
     except Exception:
         pass
+
+
+NETWORK_ERR_MARKERS = (
+    "timed out",
+    "timeout",
+    "connection reset",
+    "connection refused",
+    "connection aborted",
+    "remotedisconnected",
+    "incompleteread",
+    "name or service not known",
+    "temporary failure in name resolution",
+    "network is unreachable",
+    "failed to resolve",
+    "unable to download",
+    "urlopen error",
+    "transport endpoint",
+    "broken pipe",
+    "http error 403",
+    "http error 410",
+    "http error 429",
+    "http error 500",
+    "http error 502",
+    "http error 503",
+    "http error 504",
+    "eof occurred",
+)
+
+
+def is_network_error(err_text):
+    low = (err_text or "").lower()
+    return any(m in low for m in NETWORK_ERR_MARKERS)
+
+
+def has_internet(target_url=""):
+    # If testing/downloading from a local/LAN server, probe that exact host:port
+    if target_url:
+        try:
+            parsed = urlparse(target_url)
+            host = parsed.hostname or ""
+            if host in ("127.0.0.1", "localhost", "::1") or host.startswith("192.168.") or host.startswith("10."):
+                port = parsed.port or (443 if parsed.scheme == "https" else 80)
+                with socket.create_connection((host, port), timeout=1.5):
+                    return True
+                return False
+        except Exception:
+            return False
+
+    for host, port in (("1.1.1.1", 443), ("8.8.8.8", 443)):
+        try:
+            with socket.create_connection((host, port), timeout=2.0):
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def verify_media_integrity(file_path):
+    """Verify final media container with ffprobe; auto-remux repair if header/moov is damaged."""
+    if not file_path or not os.path.isfile(file_path):
+        return False, "Output file missing"
+    if os.path.getsize(file_path) == 0:
+        return False, "Output file is empty"
+
+    ffprobe_bin = shutil.which("ffprobe")
+    if not ffprobe_bin:
+        return True, ""
+
+    def probe(path):
+        try:
+            res = subprocess.run(
+                [ffprobe_bin, "-v", "error", "-show_entries", "format=duration,size", "-of", "json", path],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if res.returncode != 0:
+                return False
+            data = json.loads(res.stdout or "{}")
+            fmt = data.get("format") or {}
+            size = int(fmt.get("size") or 0)
+            return size > 0
+        except Exception:
+            return False
+
+    if probe(file_path):
+        return True, ""
+
+    # Attempt lossless container repair (+faststart) before failing
+    ffmpeg_bin = shutil.which("ffmpeg")
+    ext = os.path.splitext(file_path)[1].lower()
+    if ffmpeg_bin and ext in (".mp4", ".m4a", ".mkv", ".webm", ".mp3"):
+        repaired = f"{file_path}.repaired{ext}"
+        try:
+            cmd = [ffmpeg_bin, "-y", "-i", file_path, "-c", "copy"]
+            if ext in (".mp4", ".m4a"):
+                cmd += ["-movflags", "+faststart"]
+            cmd.append(repaired)
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
+            if r.returncode == 0 and probe(repaired):
+                os.replace(repaired, file_path)
+                return True, ""
+        except Exception:
+            pass
+        finally:
+            if os.path.exists(repaired):
+                try:
+                    os.remove(repaired)
+                except Exception:
+                    pass
+
+    return False, "Integrity check failed (corrupt media header)"
 
 
 def get_tool_version(cmd, args):
@@ -365,12 +492,21 @@ def handle_download(msg):
 
     cmd = build_ytdlp_base_args(headers)
     cmd += [
+        "--continue",
+        "--part",
         "--no-simulate",
         "--no-quiet",
         "--progress",
         "--newline",
         "--progress-delta", "0.25",
+        "--socket-timeout", "15",
+        "--retries", "15",
+        "--fragment-retries", "15",
+        "--abort-on-unavailable-fragments",
+        "--retry-sleep", "linear=1::2",
+        "--retry-sleep", "fragment:exp=1:15",
         "--concurrent-fragments", str(threads),
+        "--postprocessor-args", "Merger+ffmpeg:-movflags +faststart",
         "--progress-template",
         "DLOADER_PROG:%(progress.status)s|%(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(progress.fragment_index)s|%(progress.fragment_count)s",
         "--print", "after_move:DLOADER_FILE:%(filepath)s",
@@ -447,6 +583,10 @@ def handle_download(msg):
                     eta = parse_int(parts[6], 0)
                     seg_done = parse_int(parts[7], 0)
                     seg_tot = parse_int(parts[8], 0)
+                    if pct <= 0.0 and seg_tot > 0 and seg_done > 0:
+                        pct = min(99.0, (seg_done / seg_tot) * 100.0)
+                    elif pct <= 0.0 and tot_b > 0 and dl_b > 0:
+                        pct = min(99.0, (dl_b / tot_b) * 100.0)
                     last_bytes = max(last_bytes, dl_b)
                     last_total = max(last_total, tot_b)
 

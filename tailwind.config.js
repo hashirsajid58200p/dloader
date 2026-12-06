@@ -38,11 +38,11 @@ module.exports = {
         mono: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Monaco', 'Consolas', 'monospace']
       },
       borderRadius: {
-        sm: '6px',
-        DEFAULT: '8px',
-        md: '10px',
+        sm: '4px',
+        DEFAULT: '6px',
+        md: '8px',
         lg: '12px',
-        xl: '14px'
+        xl: '16px'
       }
     }
   },
