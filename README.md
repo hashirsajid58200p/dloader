@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/hashirsajid58200p/dloader/releases/tag/v3.1.0"><img src="https://img.shields.io/badge/release-v3.1.0-E85D2A?style=flat-square" alt="Release v3.1.0" /></a>
+  <a href="https://github.com/hashirsajid58200p/dloader/releases/tag/v3.1.0"><img src="https://img.shields.io/badge/release-v3.1.0-F05818?style=flat-square" alt="Release v3.1.0" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-10B981?style=flat-square" alt="License MIT" /></a>
   <img src="https://img.shields.io/badge/Manifest-V3%20(Chrome%20%26%20Firefox)-2563EB?style=flat-square" alt="Manifest V3" />
   <img src="https://img.shields.io/badge/Telemetry-Zero%20(100%25%20Local)-111112?style=flat-square" alt="Zero Telemetry" />

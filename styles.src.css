@@ -3,40 +3,44 @@
 @tailwind utilities;
 
 :root {
-  --bg: #141415;
-  --surface: #19191b;
-  --raised: #232325;
-  --raised-hover: #2b2b2e;
+  --bg: #141416;
+  --surface: #1a1a1d;
+  --raised: #232327;
+  --raised-hover: #2c2c31;
   --border: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.15);
-  --text-primary: #ededed;
-  --text-secondary: #a1a1a6;
-  --text-muted: #85858b;
-  --btn-primary-bg: #ededed;
-  --btn-primary-fg: #141415;
-  --accent: #e85d2a;
-  --accent-soft: rgba(232, 93, 42, 0.14);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --text-primary: #f2f1ef;
+  --text-secondary: #a5a5ac;
+  --text-muted: #7c7c84;
+  --accent: #f05818;
+  --accent-hover: #dc4c10;
+  --accent-soft: rgba(240, 88, 24, 0.14);
   --accent-fg: #ffffff;
-  --gold: #f2b830;
-  --positive: #4cc38a;
+  --btn-primary-bg: #f05818;
+  --btn-primary-hover: #dc4c10;
+  --btn-primary-fg: #ffffff;
+  --gold: #f0b020;
+  --positive: #3ec982;
   --negative: #e5484d;
 }
 
 html.light {
-  --bg: #fafafa;
+  --bg: #f7f6f4;
   --surface: #ffffff;
-  --raised: #f4f4f5;
-  --raised-hover: #e9e9ed;
-  --border: rgba(0, 0, 0, 0.08);
-  --border-strong: rgba(0, 0, 0, 0.15);
-  --text-primary: #171717;
-  --text-secondary: #525252;
-  --text-muted: #737373;
-  --btn-primary-bg: #171717;
-  --btn-primary-fg: #ffffff;
-  --accent: #d94f1e;
-  --accent-soft: rgba(217, 79, 30, 0.11);
+  --raised: #f0efec;
+  --raised-hover: #e6e4df;
+  --border: rgba(20, 20, 22, 0.08);
+  --border-strong: rgba(20, 20, 22, 0.16);
+  --text-primary: #181716;
+  --text-secondary: #52504c;
+  --text-muted: #78756f;
+  --accent: #e04d10;
+  --accent-hover: #c9420b;
+  --accent-soft: rgba(224, 77, 16, 0.11);
   --accent-fg: #ffffff;
+  --btn-primary-bg: #e04d10;
+  --btn-primary-hover: #c9420b;
+  --btn-primary-fg: #ffffff;
   --gold: #c98f0e;
   --positive: #16a34a;
   --negative: #dc2626;
@@ -112,4 +116,69 @@ img {
 
 .toggle-track[aria-checked="true"] .toggle-knob {
   transform: translateX(16px);
+}
+
+/* Precision Download Progress Meter */
+.dl-track {
+  position: relative;
+  width: 100%;
+  height: 10px;
+  border-radius: 5px;
+  background-color: var(--bg);
+  border: 1px solid var(--border);
+  overflow: hidden;
+  padding: 1px;
+}
+
+.dl-fill {
+  height: 100%;
+  border-radius: 3px;
+  background-color: var(--accent);
+  transition: width 240ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms ease;
+}
+
+.dl-fill.is-active {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(255, 255, 255, 0.16) 0px,
+    rgba(255, 255, 255, 0.16) 6px,
+    transparent 6px,
+    transparent 12px
+  );
+  background-size: 17px 17px;
+  animation: dl-stripe-shift 0.9s linear infinite;
+}
+
+.dl-fill.is-muxing {
+  background-color: var(--gold);
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(255, 255, 255, 0.22) 0px,
+    rgba(255, 255, 255, 0.22) 6px,
+    transparent 6px,
+    transparent 12px
+  );
+  background-size: 17px 17px;
+  animation: dl-stripe-shift 0.75s linear infinite;
+}
+
+.dl-fill.is-paused {
+  background-color: var(--text-muted);
+}
+
+.dl-fill.is-error {
+  background-color: var(--negative);
+}
+
+.dl-fill.is-done {
+  background-color: var(--positive);
+}
+
+@keyframes dl-stripe-shift {
+  from {
+    background-position: 0 0;
+  }
+  to {
+    background-position: 17px 0;
+  }
 }

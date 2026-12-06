@@ -66,72 +66,117 @@ function renderQueue(jobs) {
   }
 
   for (const job of jobs) {
+    const isDone = job.status === 'completed';
+    const isErr = job.status === 'error';
+    const isMux = job.status === 'muxing';
+    const isPaused = job.status === 'paused';
+    const pct = Math.max(0, Math.min(100, Math.round(job.progress || 0)));
+
     const card = document.createElement('div');
-    card.className = 'bg-surface border border-line rounded-lg p-4 flex flex-col gap-2.5';
+    card.className = 'bg-surface border border-line rounded-lg p-4 flex flex-col gap-3';
 
     const top = document.createElement('div');
-    top.className = 'flex items-start justify-between gap-3';
+    top.className = 'flex items-center justify-between gap-3';
 
-    const info = document.createElement('div');
-    info.className = 'min-w-0 flex-1';
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'min-w-0 flex-1 flex items-center gap-2';
+
+    if (isDone) {
+      const okIcon = document.createElement('span');
+      okIcon.className = 'icon-[lucide--check-circle-2] w-4 h-4 text-positive shrink-0';
+      titleWrap.appendChild(okIcon);
+    }
 
     const title = document.createElement('p');
     title.className = 'text-[13px] font-medium text-ink truncate';
+    title.title = job.filename;
     title.textContent = job.filename;
-
-    const sub = document.createElement('p');
-    sub.className = 'mt-1 text-[12px] font-mono tabular-nums text-ink-muted';
-    if (job.status === 'error') {
-      sub.className = 'mt-1 text-[12px] text-negative';
-      sub.textContent = job.error || 'Download failed';
-    } else if (job.status === 'completed') {
-      sub.className = 'mt-1 text-[12px] font-mono tabular-nums text-positive';
-      sub.textContent = ['Done', formatBytes(job.totalBytes), job.engine === 'native' ? 'Native' : 'Browser'].filter(Boolean).join(' · ');
-    } else if (job.status === 'muxing') {
-      sub.textContent = 'Merging video & audio…';
-    } else if (job.status === 'paused') {
-      sub.textContent = `Paused · ${job.progress || 0}%`;
-    } else {
-      const parts = [`${job.progress || 0}%`];
-      if (job.speedBps > 0) parts.push(formatSpeed(job.speedBps));
-      if (job.eta > 0) parts.push(`ETA ${formatEta(job.eta)}`);
-      if (job.segmentsTotal > 0) parts.push(`${job.segmentsDone}/${job.segmentsTotal} chunks`);
-      else if (job.downloadedBytes > 0) {
-        parts.push(job.totalBytes > 0 ? `${formatBytes(job.downloadedBytes)} / ${formatBytes(job.totalBytes)}` : formatBytes(job.downloadedBytes));
-      }
-      sub.textContent = parts.join(' · ');
-    }
-
-    info.append(title, sub);
+    titleWrap.appendChild(title);
 
     const actions = document.createElement('div');
-    actions.className = 'flex items-center gap-1.5 shrink-0';
+    actions.className = 'flex items-center gap-2 shrink-0';
 
-    if (job.status === 'completed' && (job.filePath || job.downloadId)) {
-      const openBtn = actionBtn('Show in folder', () => sendMsg({ action: 'SHOW_DOWNLOAD', filePath: job.filePath, downloadId: job.downloadId }));
-      actions.appendChild(openBtn);
-    } else if (job.status === 'error') {
-      actions.appendChild(actionBtn('Retry', () => sendMsg({ action: 'RETRY_JOB', jobId: job.id })));
-    } else if (job.status === 'downloading' && job.engine !== 'native') {
-      actions.appendChild(actionBtn('Pause', () => sendMsg({ action: 'PAUSE_JOB', jobId: job.id })));
-    } else if (job.status === 'paused' && job.engine !== 'native') {
-      actions.appendChild(actionBtn('Resume', () => sendMsg({ action: 'RESUME_JOB', jobId: job.id })));
+    if (!isDone && !isErr) {
+      const pctEl = document.createElement('span');
+      const pctTone = isMux ? 'text-gold' : (isPaused ? 'text-ink-muted' : 'text-accent');
+      pctEl.className = `text-[13px] font-mono font-semibold tabular-nums mr-1 ${pctTone}`;
+      pctEl.textContent = `${pct}%`;
+      actions.appendChild(pctEl);
     }
 
-    actions.appendChild(actionBtn('Cancel', () => sendMsg({ action: 'CANCEL_JOB', jobId: job.id }), true));
+    if (isDone && (job.filePath || job.downloadId)) {
+      actions.appendChild(actionBtn('Open', () => sendMsg({ action: 'OPEN_DOWNLOAD', filePath: job.filePath, downloadId: job.downloadId }), 'primary'));
+      actions.appendChild(actionBtn('Show in folder', () => sendMsg({ action: 'SHOW_DOWNLOAD', filePath: job.filePath, downloadId: job.downloadId })));
+    } else if (isErr) {
+      actions.appendChild(actionBtn('Retry', () => sendMsg({ action: 'RETRY_JOB', jobId: job.id }), 'primary'));
+    } else if (job.status === 'downloading' && job.engine !== 'native') {
+      actions.appendChild(actionBtn('Pause', () => sendMsg({ action: 'PAUSE_JOB', jobId: job.id })));
+    } else if (isPaused && job.engine !== 'native') {
+      actions.appendChild(actionBtn('Resume', () => sendMsg({ action: 'RESUME_JOB', jobId: job.id }), 'primary'));
+    }
 
-    top.append(info, actions);
+    actions.appendChild(actionBtn(isDone || isErr ? 'Remove' : 'Cancel', () => sendMsg({ action: 'CANCEL_JOB', jobId: job.id }), 'danger'));
+
+    top.append(titleWrap, actions);
     card.appendChild(top);
 
-    if (job.status !== 'completed') {
+    if (isDone) {
+      const foot = document.createElement('div');
+      foot.className = 'flex items-center justify-between text-[12px] font-mono tabular-nums text-ink-muted';
+      const left = document.createElement('span');
+      left.className = 'text-positive';
+      left.textContent = ['Saved', formatBytes(job.totalBytes)].filter(Boolean).join(' · ');
+      const right = document.createElement('span');
+      right.textContent = job.engine === 'native' ? 'Native Engine' : 'Browser Engine';
+      foot.append(left, right);
+      card.appendChild(foot);
+    } else {
       const track = document.createElement('div');
-      track.className = 'w-full h-2 rounded-full bg-raised overflow-hidden';
+      track.className = 'dl-track';
       const fill = document.createElement('div');
-      const color = job.status === 'error' ? 'bg-negative' : (job.status === 'paused' ? 'bg-ink-muted' : 'bg-accent');
-      fill.className = `h-full rounded-full ${color} transition-[width] duration-200`;
-      fill.style.width = `${Math.max(2, Math.min(100, job.progress || 0))}%`;
+      const stateCls = isErr
+        ? 'is-error'
+        : (isPaused ? 'is-paused' : (isMux ? 'is-muxing' : 'is-active'));
+      fill.className = `dl-fill ${stateCls}`;
+      fill.style.width = `${Math.max(3, pct)}%`;
       track.appendChild(fill);
       card.appendChild(track);
+
+      const foot = document.createElement('div');
+      foot.className = 'flex items-center justify-between gap-3 text-[12px] font-mono tabular-nums';
+
+      const leftStat = document.createElement('span');
+      const rightStat = document.createElement('span');
+      rightStat.className = 'text-ink-secondary shrink-0';
+
+      if (isErr) {
+        leftStat.className = 'text-negative font-sans';
+        leftStat.textContent = job.error || 'Download failed';
+      } else if (isMux) {
+        leftStat.className = 'text-gold';
+        leftStat.textContent = 'Merging audio & video';
+      } else if (isPaused) {
+        leftStat.className = 'text-ink-muted';
+        leftStat.textContent = 'Paused';
+      } else {
+        leftStat.className = 'text-ink-muted';
+        const leftParts = [];
+        if (job.downloadedBytes > 0 && job.totalBytes > 0) {
+          leftParts.push(`${formatBytes(job.downloadedBytes)} / ${formatBytes(job.totalBytes)}`);
+        } else if (job.downloadedBytes > 0) {
+          leftParts.push(formatBytes(job.downloadedBytes));
+        }
+        if (job.segmentsTotal > 0) leftParts.push(`${job.segmentsDone}/${job.segmentsTotal} chunks`);
+        leftStat.textContent = leftParts.join(' · ') || 'Starting…';
+
+        const rightParts = [];
+        if (job.speedBps > 0) rightParts.push(formatSpeed(job.speedBps));
+        if (job.eta > 0) rightParts.push(`${formatEta(job.eta)} left`);
+        rightStat.textContent = rightParts.join(' · ');
+      }
+
+      foot.append(leftStat, rightStat);
+      card.appendChild(foot);
     }
 
     els.queue.appendChild(card);
@@ -165,7 +210,7 @@ function renderHistory(items) {
     const actions = document.createElement('div');
     actions.className = 'flex items-center gap-1.5 shrink-0';
     if (item.filePath || item.downloadId) {
-      actions.appendChild(actionBtn('Open', () => sendMsg({ action: 'OPEN_DOWNLOAD', filePath: item.filePath, downloadId: item.downloadId })));
+      actions.appendChild(actionBtn('Open', () => sendMsg({ action: 'OPEN_DOWNLOAD', filePath: item.filePath, downloadId: item.downloadId }), 'primary'));
       actions.appendChild(actionBtn('Folder', () => sendMsg({ action: 'SHOW_DOWNLOAD', filePath: item.filePath, downloadId: item.downloadId })));
     }
     row.append(left, actions);
@@ -173,12 +218,16 @@ function renderHistory(items) {
   }
 }
 
-function actionBtn(text, onClick, danger = false) {
+function actionBtn(text, onClick, variant = 'neutral') {
   const b = document.createElement('button');
   b.type = 'button';
-  b.className = danger
-    ? 'h-7 px-2.5 rounded-md bg-raised border border-line text-[11px] font-medium text-ink-secondary hover:text-negative transition-colors'
-    : 'h-7 px-2.5 rounded-md bg-raised border border-line text-[11px] font-medium text-ink hover:bg-raised-hover transition-colors';
+  if (variant === 'primary') {
+    b.className = 'h-7 px-2.5 rounded-md bg-btn-bg hover:bg-btn-hover text-btn-fg text-[11px] font-medium active:scale-[0.97] transition-[background-color,transform]';
+  } else if (variant === 'danger') {
+    b.className = 'h-7 px-2.5 rounded-md bg-raised border border-line text-[11px] font-medium text-ink-secondary hover:text-negative transition-colors';
+  } else {
+    b.className = 'h-7 px-2.5 rounded-md bg-raised border border-line text-[11px] font-medium text-ink hover:bg-raised-hover transition-colors';
+  }
   b.textContent = text;
   b.addEventListener('click', onClick);
   return b;

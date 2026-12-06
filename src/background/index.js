@@ -75,7 +75,7 @@ async function syncGlobalDownloadBadge(queue) {
     const active = queue.filter((j) => j.status === 'downloading' || j.status === 'muxing');
     if (active.length > 0) {
       const avg = Math.round(active.reduce((sum, j) => sum + (j.progress || 0), 0) / active.length);
-      await chrome.action.setBadgeBackgroundColor({ color: '#E85D2A' });
+      await chrome.action.setBadgeBackgroundColor({ color: '#F05818' });
       if (chrome.action.setBadgeTextColor) {
         await chrome.action.setBadgeTextColor({ color: '#FFFFFF' });
       }

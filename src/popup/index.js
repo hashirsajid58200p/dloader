@@ -224,17 +224,21 @@ function renderVideos() {
     titleEl.textContent = media.title;
 
     const metaRow = document.createElement('div');
-    metaRow.className = 'mt-1 flex items-center gap-1.5 text-[11px] text-ink-muted tabular-nums';
+    metaRow.className = 'mt-1 flex items-center gap-1.5 text-[11px] font-mono text-ink-muted tabular-nums truncate';
 
-    const protoTag = document.createElement('span');
-    protoTag.className = 'px-1.5 py-[1px] rounded bg-raised border border-line font-mono text-[10px] text-ink-secondary';
-    protoTag.textContent = buildProtocolTag(media.protocol);
-
-    const hostEl = document.createElement('span');
-    hostEl.className = 'truncate';
-    hostEl.textContent = media.host || '';
-
-    metaRow.append(protoTag, hostEl);
+    let hostLabel = media.host || '';
+    if (!hostLabel && media.sourceUrl) {
+      try {
+        hostLabel = new URL(media.sourceUrl).hostname.replace(/^www\./, '');
+      } catch {
+        hostLabel = '';
+      }
+    }
+    const fmtCount = (media.formats || []).filter((f) => f.hasVideo !== false).length;
+    const headMeta = [hostLabel || buildProtocolTag(media.protocol), fmtCount > 0 ? `${fmtCount} qualities` : null]
+      .filter(Boolean)
+      .join(' · ');
+    metaRow.textContent = headMeta;
     info.append(titleEl, metaRow);
 
     const chev = document.createElement('span');
@@ -317,8 +321,8 @@ function renderVideos() {
     if (videoFormats.length > 0) {
       const bestBtn = document.createElement('button');
       bestBtn.type = 'button';
-      bestBtn.className = 'h-6 px-2 rounded bg-accent text-accent-fg text-[11px] font-medium inline-flex items-center gap-1 hover:opacity-90 active:scale-[0.97] transition-[opacity,transform]';
-      bestBtn.textContent = `Best ${videoFormats[0].label}`;
+      bestBtn.className = 'h-6 px-2.5 rounded bg-accent hover:bg-accent-hover text-accent-fg text-[11px] font-medium inline-flex items-center gap-1 active:scale-[0.97] transition-[background-color,transform]';
+      bestBtn.innerHTML = `<span class="icon-[lucide--download] w-3 h-3"></span><span>Best ${videoFormats[0].label}</span>`;
       bestBtn.addEventListener('click', async () => {
         bestBtn.disabled = true;
         const resp = await sendMsg({ action: 'START_DOWNLOAD', media, format: videoFormats[0] });
@@ -343,7 +347,7 @@ function renderVideos() {
     if (cardTab === 'subs') {
       for (const sub of subsList) {
         const row = document.createElement('div');
-        row.className = 'h-[36px] px-3 flex items-center justify-between gap-2 hover:bg-raised transition-colors';
+        row.className = 'h-[38px] px-3 flex items-center justify-between gap-2 hover:bg-raised transition-colors';
 
         const left = document.createElement('div');
         left.className = 'flex items-center gap-2 min-w-0';
@@ -359,7 +363,7 @@ function renderVideos() {
 
         const dlBtn = document.createElement('button');
         dlBtn.type = 'button';
-        dlBtn.className = 'h-7 px-2.5 rounded bg-btn-bg text-btn-fg text-[11px] font-medium hover:opacity-90 active:scale-[0.97] transition-[opacity,transform]';
+        dlBtn.className = 'h-7 px-2.5 rounded bg-btn-bg hover:bg-btn-hover text-btn-fg text-[11px] font-medium active:scale-[0.97] transition-[background-color,transform]';
         dlBtn.textContent = 'Save';
         dlBtn.addEventListener('click', async () => {
           await sendMsg({ action: 'DOWNLOAD_SUBTITLE', title: media.title, subtitle: sub });
@@ -381,31 +385,14 @@ function renderVideos() {
 
     for (const fmt of visibleFormats) {
       const row = document.createElement('div');
-      row.className = 'h-[38px] px-3 flex items-center justify-between gap-2 hover:bg-raised transition-colors';
+      row.className = 'h-[40px] px-3 flex items-center justify-between gap-2 hover:bg-raised transition-colors';
 
       const left = document.createElement('div');
-      left.className = 'flex items-center gap-1.5 min-w-0 tabular-nums';
-
-      const icon = document.createElement('span');
-      icon.className = fmt.hasVideo === false
-        ? 'icon-[lucide--volume-2] w-3.5 h-3.5 text-ink-muted shrink-0'
-        : 'icon-[lucide--film] w-3.5 h-3.5 text-ink-muted shrink-0';
+      left.className = 'flex items-center gap-2 min-w-0 flex-1 tabular-nums';
 
       const label = document.createElement('span');
-      label.className = 'text-[12px] font-medium text-ink whitespace-nowrap';
+      label.className = 'text-[12px] font-medium text-ink whitespace-nowrap w-[62px] shrink-0';
       label.textContent = fmt.label || 'Auto';
-
-      left.append(icon, label);
-
-      if (fmt.tier && fmt.hasVideo !== false) {
-        const tier = document.createElement('span');
-        const tierColor = fmt.height >= 2160
-          ? 'text-gold border-gold/30'
-          : (fmt.height >= 1080 ? 'text-accent border-accent/30' : 'text-ink-muted border-line');
-        tier.className = `px-1 py-[1px] rounded bg-raised border text-[10px] font-semibold whitespace-nowrap ${tierColor}`;
-        tier.textContent = fmt.tier;
-        left.appendChild(tier);
-      }
 
       const metaParts = [(fmt.ext || 'mp4').toUpperCase()];
       if (fmt.fps >= 50) metaParts.push(`${Math.round(fmt.fps)}fps`);
@@ -416,7 +403,7 @@ function renderVideos() {
       metaText.className = 'text-[11px] text-ink-muted font-mono truncate';
       metaText.textContent = metaParts.join(' · ');
 
-      left.appendChild(metaText);
+      left.append(label, metaText);
 
       const actions = document.createElement('div');
       actions.className = 'flex items-center gap-1 shrink-0';
@@ -434,8 +421,8 @@ function renderVideos() {
 
       const dlBtn = document.createElement('button');
       dlBtn.type = 'button';
-      dlBtn.className = 'h-7 px-2.5 rounded bg-btn-bg text-btn-fg text-[11px] font-medium inline-flex items-center gap-1 hover:opacity-90 active:scale-[0.97] transition-[opacity,transform]';
-      dlBtn.innerHTML = '<span class="icon-[lucide--download] w-3 h-3"></span><span>Download</span>';
+      dlBtn.className = 'h-7 px-2.5 rounded bg-btn-bg hover:bg-btn-hover text-btn-fg text-[11px] font-medium inline-flex items-center gap-1 active:scale-[0.97] transition-[background-color,transform]';
+      dlBtn.innerHTML = '<span class="icon-[lucide--download] w-3 h-3"></span><span>Save</span>';
       dlBtn.addEventListener('click', async () => {
         dlBtn.disabled = true;
         const resp = await sendMsg({ action: 'START_DOWNLOAD', media, format: fmt });
@@ -514,90 +501,139 @@ function renderQueue() {
   els.queueSummary.textContent = `${activeCount} active · ${jobs.length} total`;
 
   for (const job of jobs) {
+    const isDone = job.status === 'completed';
+    const isErr = job.status === 'error';
+    const isMux = job.status === 'muxing';
+    const isPaused = job.status === 'paused';
+    const pct = Math.max(0, Math.min(100, Math.round(job.progress || 0)));
+
     const card = document.createElement('div');
-    card.className = 'bg-surface border border-line rounded-lg p-3 flex flex-col gap-2 shrink-0';
+    card.className = 'bg-surface border border-line rounded-lg p-3 flex flex-col gap-2.5 shrink-0';
 
+    // Top row: filename + percentage / status + controls
     const top = document.createElement('div');
-    top.className = 'flex items-start justify-between gap-2';
+    top.className = 'flex items-center justify-between gap-2';
 
-    const textCol = document.createElement('div');
-    textCol.className = 'min-w-0 flex-1';
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'min-w-0 flex-1 flex items-center gap-1.5';
+
+    if (isDone) {
+      const okIcon = document.createElement('span');
+      okIcon.className = 'icon-[lucide--check-circle-2] w-3.5 h-3.5 text-positive shrink-0';
+      titleWrap.appendChild(okIcon);
+    }
 
     const name = document.createElement('p');
     name.className = 'text-[12px] font-medium text-ink truncate';
     name.title = job.filename;
     name.textContent = job.filename;
+    titleWrap.appendChild(name);
 
-    const statusLine = document.createElement('p');
-    statusLine.className = 'mt-0.5 text-[11px] font-mono tabular-nums text-ink-muted truncate';
+    const rightGroup = document.createElement('div');
+    rightGroup.className = 'flex items-center gap-1.5 shrink-0';
 
-    if (job.status === 'error') {
-      statusLine.className = 'mt-0.5 text-[11px] text-negative truncate';
-      statusLine.textContent = job.error || 'Download failed';
-    } else if (job.status === 'completed') {
-      statusLine.className = 'mt-0.5 text-[11px] font-mono tabular-nums text-positive';
-      statusLine.textContent = ['Done', formatBytes(job.totalBytes)].filter(Boolean).join(' · ');
-    } else if (job.status === 'muxing') {
-      statusLine.textContent = 'Merging to MP4…';
-    } else if (job.status === 'paused') {
-      statusLine.textContent = `Paused · ${job.progress || 0}%`;
-    } else {
-      const parts = [`${job.progress || 0}%`];
-      if (job.speedBps > 0) parts.push(formatSpeed(job.speedBps));
-      if (job.eta > 0) parts.push(formatEta(job.eta));
-      if (job.segmentsTotal > 0) parts.push(`${job.segmentsDone}/${job.segmentsTotal}`);
-      else if (job.downloadedBytes > 0) parts.push(formatBytes(job.downloadedBytes));
-      statusLine.textContent = parts.join(' · ');
+    if (!isDone && !isErr) {
+      const pctEl = document.createElement('span');
+      const pctTone = isMux ? 'text-gold' : (isPaused ? 'text-ink-muted' : 'text-accent');
+      pctEl.className = `text-[12px] font-mono font-semibold tabular-nums ${pctTone}`;
+      pctEl.textContent = `${pct}%`;
+      rightGroup.appendChild(pctEl);
     }
 
-    textCol.append(name, statusLine);
-
-    // Controls
     const ctrl = document.createElement('div');
-    ctrl.className = 'flex items-center gap-1 shrink-0';
+    ctrl.className = 'flex items-center gap-0.5 shrink-0';
 
     if (job.status === 'downloading' && job.engine !== 'native') {
-      const pauseBtn = iconButton('pause', 'Pause', async () => {
+      ctrl.appendChild(iconButton('pause', 'Pause', async () => {
         await sendMsg({ action: 'PAUSE_JOB', jobId: job.id });
-      });
-      ctrl.appendChild(pauseBtn);
-    } else if (job.status === 'paused' && job.engine !== 'native') {
-      const resumeBtn = iconButton('play', 'Resume', async () => {
+      }));
+    } else if (isPaused && job.engine !== 'native') {
+      ctrl.appendChild(iconButton('play', 'Resume', async () => {
         await sendMsg({ action: 'RESUME_JOB', jobId: job.id });
-      });
-      ctrl.appendChild(resumeBtn);
-    } else if (job.status === 'error') {
-      const retryBtn = iconButton('rotate-cw', 'Retry', async () => {
+      }));
+    } else if (isErr) {
+      ctrl.appendChild(iconButton('rotate-cw', 'Retry', async () => {
         await sendMsg({ action: 'RETRY_JOB', jobId: job.id });
-      });
-      ctrl.appendChild(retryBtn);
-    } else if (job.status === 'completed' && (job.filePath || job.downloadId)) {
-      const folderBtn = iconButton('folder-open', 'Show in folder', async () => {
+      }));
+    } else if (isDone && (job.filePath || job.downloadId)) {
+      ctrl.appendChild(iconButton('folder-open', 'Show in folder', async () => {
         await sendMsg({ action: 'SHOW_DOWNLOAD', filePath: job.filePath, downloadId: job.downloadId });
-      });
-      ctrl.appendChild(folderBtn);
+      }));
     }
 
-    const cancelBtn = iconButton('x', 'Remove', async () => {
+    ctrl.appendChild(iconButton('x', isDone ? 'Remove' : 'Cancel', async () => {
       await sendMsg({ action: 'CANCEL_JOB', jobId: job.id });
-    });
-    ctrl.appendChild(cancelBtn);
+    }));
 
-    top.append(textCol, ctrl);
+    rightGroup.appendChild(ctrl);
+    top.append(titleWrap, rightGroup);
     card.appendChild(top);
 
-    // Progress bar (clean flat matte track)
-    if (job.status !== 'completed') {
+    if (isDone) {
+      const meta = document.createElement('div');
+      meta.className = 'flex items-center justify-between text-[11px] font-mono tabular-nums text-ink-muted';
+      const leftMeta = document.createElement('span');
+      leftMeta.className = 'text-positive';
+      leftMeta.textContent = ['Saved', formatBytes(job.totalBytes)].filter(Boolean).join(' · ');
+      const rightMeta = document.createElement('span');
+      rightMeta.textContent = job.engine === 'native' ? 'Native' : 'Browser';
+      meta.append(leftMeta, rightMeta);
+      card.appendChild(meta);
+    } else {
+      // Precision recessed progress meter
       const track = document.createElement('div');
-      track.className = 'w-full h-1.5 rounded-full bg-raised overflow-hidden';
+      track.className = 'dl-track';
 
       const fill = document.createElement('div');
-      const fillColor = job.status === 'error' ? 'bg-negative' : (job.status === 'paused' ? 'bg-ink-muted' : 'bg-accent');
-      fill.className = `h-full rounded-full ${fillColor} transition-[width] duration-200`;
-      fill.style.width = `${Math.max(2, Math.min(100, job.progress || 0))}%`;
+      const stateCls = isErr
+        ? 'is-error'
+        : (isPaused ? 'is-paused' : (isMux ? 'is-muxing' : 'is-active'));
+      fill.className = `dl-fill ${stateCls}`;
+      fill.style.width = `${Math.max(3, pct)}%`;
 
       track.appendChild(fill);
       card.appendChild(track);
+
+      // Clean 2-column telemetry strip
+      const foot = document.createElement('div');
+      foot.className = 'flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums';
+
+      const leftStat = document.createElement('span');
+      const rightStat = document.createElement('span');
+      rightStat.className = 'text-ink-muted shrink-0';
+
+      if (isErr) {
+        leftStat.className = 'text-negative truncate font-sans';
+        leftStat.textContent = job.error || 'Download failed';
+      } else if (isMux) {
+        leftStat.className = 'text-gold';
+        leftStat.textContent = 'Merging audio & video';
+      } else if (isPaused) {
+        leftStat.className = 'text-ink-muted';
+        leftStat.textContent = 'Paused';
+      } else {
+        leftStat.className = 'text-ink-muted truncate';
+        if (job.downloadedBytes > 0 && job.totalBytes > 0) {
+          leftStat.textContent = `${formatBytes(job.downloadedBytes)} / ${formatBytes(job.totalBytes)}`;
+        } else if (job.segmentsTotal > 0) {
+          leftStat.textContent = `${job.segmentsDone}/${job.segmentsTotal} chunks`;
+        } else if (job.downloadedBytes > 0) {
+          leftStat.textContent = formatBytes(job.downloadedBytes);
+        } else {
+          leftStat.textContent = 'Starting…';
+        }
+
+        const rightParts = [];
+        if (job.speedBps > 0) rightParts.push(formatSpeed(job.speedBps));
+        if (job.eta > 0) rightParts.push(`${formatEta(job.eta)} left`);
+        if (rightParts.length > 0) {
+          rightStat.className = 'text-ink-secondary shrink-0';
+          rightStat.textContent = rightParts.join(' · ');
+        }
+      }
+
+      foot.append(leftStat, rightStat);
+      card.appendChild(foot);
     }
 
     container.appendChild(card);

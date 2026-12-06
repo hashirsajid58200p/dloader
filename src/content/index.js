@@ -370,16 +370,8 @@ import {
     label.textContent = fmt.label || 'Auto';
     left.appendChild(label);
 
-    if (fmt.tier && fmt.hasVideo !== false) {
-      const badge = document.createElement('span');
-      badge.className = fmt.height >= 2160 ? 'tier-badge uhd' : (fmt.height >= 1080 ? 'tier-badge fhd' : 'tier-badge');
-      badge.textContent = fmt.tier;
-      left.appendChild(badge);
-    }
-
     const parts = [(fmt.ext || 'mp4').toUpperCase()];
     if (fmt.fps >= 50) parts.push(`${Math.round(fmt.fps)}fps`);
-    if (fmt.codec && fmt.hasVideo !== false) parts.push(fmt.codec);
     const sz = formatBytes(fmt.sizeBytes || fmt.estimatedBytes);
     if (sz) parts.push(sz);
 
@@ -391,7 +383,7 @@ import {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'fmt-btn';
-    btn.textContent = 'Download';
+    btn.textContent = 'Save';
     btn.addEventListener('click', () => triggerFormatDownload(media, fmt));
 
     row.append(left, btn);
@@ -481,8 +473,8 @@ import {
         font-variant-numeric: tabular-nums;
       }
       .caption.active {
-        background: #e85d2a;
-        border-color: #e85d2a;
+        background: #f05818;
+        border-color: #f05818;
         color: #ffffff;
       }
       .dismiss {
@@ -540,7 +532,7 @@ import {
         height: 24px;
         padding: 0 9px;
         border-radius: 6px;
-        background: #e85d2a;
+        background: #f05818;
         color: #ffffff;
         border: none;
         font-size: 11px;
@@ -548,8 +540,9 @@ import {
         cursor: pointer;
         align-items: center;
         white-space: nowrap;
+        transition: background-color 140ms ease;
       }
-      .best-btn:hover { opacity: 0.92; }
+      .best-btn:hover { background: #dc4c10; }
       .close-btn {
         width: 24px;
         height: 24px;
@@ -620,24 +613,13 @@ import {
       .fmt-label {
         font-size: 12px;
         font-weight: 600;
-        color: #ededed;
+        color: #f2f1ef;
         white-space: nowrap;
+        min-width: 62px;
       }
-      .tier-badge {
-        padding: 1px 5px;
-        border-radius: 4px;
-        background: #232325;
-        border: 1px solid rgba(255, 255, 255, 0.1);
-        color: #a1a1a6;
-        font-size: 10px;
-        font-weight: 600;
-        white-space: nowrap;
-      }
-      .tier-badge.uhd { color: #f2b830; border-color: rgba(242, 184, 48, 0.35); }
-      .tier-badge.fhd { color: #e85d2a; border-color: rgba(232, 93, 42, 0.35); }
       .fmt-meta {
         font-size: 11px;
-        color: #85858b;
+        color: #7c7c84;
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
         white-space: nowrap;
         overflow: hidden;
@@ -647,15 +629,17 @@ import {
         height: 26px;
         padding: 0 10px;
         border-radius: 6px;
-        background: #ededed;
-        color: #141415;
+        background: #f05818;
+        color: #ffffff;
         border: none;
         font-size: 11px;
         font-weight: 600;
         cursor: pointer;
         flex-shrink: 0;
+        transition: background-color 140ms ease, transform 100ms ease;
       }
-      .fmt-btn:hover { opacity: 0.9; }
+      .fmt-btn:hover { background: #dc4c10; }
+      .fmt-btn:active { transform: scale(0.97); }
       .empty-msg {
         padding: 22px 14px;
         text-align: center;

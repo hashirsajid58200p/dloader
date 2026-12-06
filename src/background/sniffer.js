@@ -123,7 +123,7 @@ export async function updateTabBadge(tabId, count) {
     const hasActive = jobs.some((j) => j.status === 'downloading' || j.status === 'muxing');
     if (hasActive) return;
 
-    await chrome.action.setBadgeBackgroundColor({ tabId, color: '#E85D2A' });
+    await chrome.action.setBadgeBackgroundColor({ tabId, color: '#F05818' });
     if (chrome.action.setBadgeTextColor) {
       await chrome.action.setBadgeTextColor({ tabId, color: '#FFFFFF' });
     }
