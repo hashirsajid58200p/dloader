@@ -126,9 +126,9 @@ def handle_ping(msg):
 def build_ytdlp_base_args(headers=None):
     args = ["yt-dlp", "--no-playlist", "--no-warnings"]
     if shutil.which("node"):
-        args += ["--js-runtimes", "node"]
+        args += ["--js-runtimes", "node", "--remote-components", "ejs:github"]
     elif shutil.which("deno"):
-        args += ["--js-runtimes", "deno"]
+        args += ["--js-runtimes", "deno", "--remote-components", "ejs:github"]
     if headers:
         ref = headers.get("referer") or headers.get("Referer")
         org = headers.get("origin") or headers.get("Origin")
