@@ -10,11 +10,42 @@ import {
   EncodedPacketSink,
   EncodedVideoPacketSource,
   Input,
+  Mp3OutputFormat,
   Mp4OutputFormat,
   Output,
-  WebMOutputFormat
+  WebMOutputFormat,
+  canEncodeAudio
 } from 'mediabunny';
+import { registerMp3Encoder } from '@mediabunny/mp3-encoder';
 import { parseHlsManifest } from '../background/parsers.js';
+
+let mp3EncoderReady = false;
+async function ensureMp3Encoder() {
+  if (mp3EncoderReady) return;
+  if (!(await canEncodeAudio('mp3'))) {
+    registerMp3Encoder();
+  }
+  mp3EncoderReady = true;
+}
+
+async function transcodeToMp3(rawBlob, bitrate = 192000) {
+  await ensureMp3Encoder();
+  const input = new Input({ source: new BlobSource(rawBlob), formats: ALL_FORMATS });
+  const target = new BufferTarget();
+  const output = new Output({
+    format: new Mp3OutputFormat({ xingHeader: true }),
+    target
+  });
+  const conversion = await Conversion.init({
+    input,
+    output,
+    video: { discard: true },
+    audio: { codec: 'mp3', bitrate }
+  });
+  if (!conversion.isValid) throw new Error('Audio track cannot be converted to MP3');
+  await conversion.execute();
+  return new Blob([target.buffer], { type: 'audio/mpeg' });
+}
 
 let workerUrlConfigured = false;
 function ensureWorkerUrl() {
@@ -412,6 +443,28 @@ export async function runProcessorJob({ jobId, filename, format, threads }, call
         }
       } catch {
         finalBlob = videoBlob;
+      }
+    } else if (format.protocol === 'mp3') {
+      const sourceBlob = await downloadStreamToBlob(format.url, state, ({ received, totalBytes, speedBps }) => {
+        onProgress(jobId, {
+          status: 'downloading',
+          progress: totalBytes > 0 ? Math.min(70, Math.round((received / totalBytes) * 70)) : 35,
+          speedBps,
+          downloadedBytes: received,
+          totalBytes
+        });
+      });
+
+      onProgress(jobId, { status: 'muxing', progress: 82, speedBps: 0 });
+      try {
+        finalBlob = await transcodeToMp3(sourceBlob, format.mp3Bitrate || 192000);
+        if (!finalFilename.toLowerCase().endsWith('.mp3')) {
+          finalFilename = finalFilename.replace(/\.[^.]+$/, '.mp3');
+        }
+      } catch {
+        // Fallback to original audio container if codec cannot be decoded
+        finalBlob = sourceBlob;
+        finalFilename = finalFilename.replace(/\.mp3$/i, '.m4a');
       }
     } else {
       finalBlob = await downloadStreamToBlob(format.url, state, ({ received, totalBytes, speedBps }) => {

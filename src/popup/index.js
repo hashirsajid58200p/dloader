@@ -17,6 +17,7 @@ let state = {
   settings: { ...DEFAULT_SETTINGS }
 };
 const expandedMediaIds = new Set();
+const mediaActiveTab = new Map(); // media.id -> 'video' | 'audio' | 'subs'
 
 // DOM elements
 const els = {
@@ -247,20 +248,115 @@ function renderVideos() {
       continue;
     }
 
-    // Quality / Format rows
+    // Segmented Video | Audio | Subs tab bar + 1-click Best button
+    const videoFormats = (media.formats || []).filter((f) => f.hasVideo !== false);
+    const audioFormats = (media.formats || []).filter((f) => f.hasVideo === false);
+    const subsList = Array.isArray(media.subtitles) ? media.subtitles : [];
+
+    let cardTab = mediaActiveTab.get(media.id) || (videoFormats.length > 0 ? 'video' : 'audio');
+    if (cardTab === 'subs' && subsList.length === 0) cardTab = 'video';
+    if (cardTab === 'audio' && audioFormats.length === 0) cardTab = 'video';
+
+    const tabBar = document.createElement('div');
+    tabBar.className = 'px-3 py-1.5 border-t border-line bg-bg/60 flex items-center justify-between gap-2';
+
+    const tabGroup = document.createElement('div');
+    tabGroup.className = 'flex items-center gap-1';
+
+    const tabDefs = [
+      { id: 'video', label: 'Video', count: videoFormats.length },
+      ...(audioFormats.length > 0 ? [{ id: 'audio', label: 'Audio', count: audioFormats.length }] : []),
+      ...(subsList.length > 0 ? [{ id: 'subs', label: 'Subs', count: subsList.length }] : [])
+    ];
+
+    for (const t of tabDefs) {
+      const tb = document.createElement('button');
+      tb.type = 'button';
+      const active = cardTab === t.id;
+      tb.className = active
+        ? 'h-6 px-2 rounded bg-raised border border-line-strong text-[11px] font-medium text-ink transition-colors'
+        : 'h-6 px-2 rounded border border-transparent text-[11px] font-medium text-ink-muted hover:text-ink transition-colors';
+      tb.textContent = t.label;
+      tb.addEventListener('click', () => {
+        mediaActiveTab.set(media.id, t.id);
+        renderVideos();
+      });
+      tabGroup.appendChild(tb);
+    }
+
+    tabBar.appendChild(tabGroup);
+
+    if (videoFormats.length > 0) {
+      const bestBtn = document.createElement('button');
+      bestBtn.type = 'button';
+      bestBtn.className = 'h-6 px-2 rounded bg-accent text-accent-fg text-[11px] font-medium inline-flex items-center gap-1 hover:opacity-90 active:scale-[0.97] transition-[opacity,transform]';
+      bestBtn.textContent = `Best ${videoFormats[0].label}`;
+      bestBtn.addEventListener('click', async () => {
+        bestBtn.disabled = true;
+        const resp = await sendMsg({ action: 'START_DOWNLOAD', media, format: videoFormats[0] });
+        bestBtn.disabled = false;
+        if (resp?.success) {
+          showToast(`Downloading ${videoFormats[0].label}`);
+          switchView('queue');
+          await refreshState();
+        } else {
+          showToast(resp?.error || 'Download failed');
+        }
+      });
+      tabBar.appendChild(bestBtn);
+    }
+
+    card.appendChild(tabBar);
+
+    // Format / Subtitle rows for selected card tab
     const formatsWrap = document.createElement('div');
     formatsWrap.className = 'border-t border-line divide-y divide-line';
 
-    const isExpanded = expandedMediaIds.has(media.id);
-    const maxVisible = isExpanded ? media.formats.length : 4;
-    const visibleFormats = media.formats.slice(0, maxVisible);
+    if (cardTab === 'subs') {
+      for (const sub of subsList) {
+        const row = document.createElement('div');
+        row.className = 'h-[36px] px-3 flex items-center justify-between gap-2 hover:bg-raised transition-colors';
+
+        const left = document.createElement('div');
+        left.className = 'flex items-center gap-2 min-w-0';
+        const icon = document.createElement('span');
+        icon.className = 'icon-[lucide--subtitles] w-3.5 h-3.5 text-ink-muted shrink-0';
+        const lbl = document.createElement('span');
+        lbl.className = 'text-[12px] font-medium text-ink truncate';
+        lbl.textContent = sub.label || sub.lang || 'Subtitles';
+        const extTag = document.createElement('span');
+        extTag.className = 'text-[11px] font-mono text-ink-muted';
+        extTag.textContent = sub.url.toLowerCase().includes('.srt') ? 'SRT' : 'VTT';
+        left.append(icon, lbl, extTag);
+
+        const dlBtn = document.createElement('button');
+        dlBtn.type = 'button';
+        dlBtn.className = 'h-7 px-2.5 rounded bg-btn-bg text-btn-fg text-[11px] font-medium hover:opacity-90 active:scale-[0.97] transition-[opacity,transform]';
+        dlBtn.textContent = 'Save';
+        dlBtn.addEventListener('click', async () => {
+          await sendMsg({ action: 'DOWNLOAD_SUBTITLE', title: media.title, subtitle: sub });
+          showToast('Subtitle saved');
+        });
+
+        row.append(left, dlBtn);
+        formatsWrap.appendChild(row);
+      }
+      card.appendChild(formatsWrap);
+      container.appendChild(card);
+      continue;
+    }
+
+    const activeList = cardTab === 'audio' ? audioFormats : videoFormats;
+    const isExpanded = expandedMediaIds.has(`${media.id}_${cardTab}`);
+    const maxVisible = isExpanded ? activeList.length : 5;
+    const visibleFormats = activeList.slice(0, maxVisible);
 
     for (const fmt of visibleFormats) {
       const row = document.createElement('div');
       row.className = 'h-[38px] px-3 flex items-center justify-between gap-2 hover:bg-raised transition-colors';
 
       const left = document.createElement('div');
-      left.className = 'flex items-center gap-2 min-w-0 tabular-nums';
+      left.className = 'flex items-center gap-1.5 min-w-0 tabular-nums';
 
       const icon = document.createElement('span');
       icon.className = fmt.hasVideo === false
@@ -271,16 +367,28 @@ function renderVideos() {
       label.className = 'text-[12px] font-medium text-ink whitespace-nowrap';
       label.textContent = fmt.label || 'Auto';
 
+      left.append(icon, label);
+
+      if (fmt.tier && fmt.hasVideo !== false) {
+        const tier = document.createElement('span');
+        const tierColor = fmt.height >= 2160
+          ? 'text-gold border-gold/30'
+          : (fmt.height >= 1080 ? 'text-accent border-accent/30' : 'text-ink-muted border-line');
+        tier.className = `px-1 py-[1px] rounded bg-raised border text-[10px] font-semibold whitespace-nowrap ${tierColor}`;
+        tier.textContent = fmt.tier;
+        left.appendChild(tier);
+      }
+
       const metaParts = [(fmt.ext || 'mp4').toUpperCase()];
+      if (fmt.fps >= 50) metaParts.push(`${Math.round(fmt.fps)}fps`);
       const sizeStr = formatBytes(fmt.sizeBytes || fmt.estimatedBytes);
       if (sizeStr) metaParts.push(sizeStr);
-      if (fmt.fps >= 50) metaParts.push(`${Math.round(fmt.fps)}fps`);
 
       const metaText = document.createElement('span');
       metaText.className = 'text-[11px] text-ink-muted font-mono truncate';
       metaText.textContent = metaParts.join(' · ');
 
-      left.append(icon, label, metaText);
+      left.appendChild(metaText);
 
       const actions = document.createElement('div');
       actions.className = 'flex items-center gap-1 shrink-0';
@@ -320,45 +428,22 @@ function renderVideos() {
 
     card.appendChild(formatsWrap);
 
-    // Show more qualities toggle if > 4 formats
-    if (media.formats.length > 4) {
+    if (activeList.length > 5) {
+      const expandKey = `${media.id}_${cardTab}`;
       const moreBtn = document.createElement('button');
       moreBtn.type = 'button';
       moreBtn.className = 'w-full h-7 border-t border-line text-[11px] text-ink-secondary hover:text-ink hover:bg-raised flex items-center justify-center gap-1 transition-colors';
       if (isExpanded) {
         moreBtn.innerHTML = '<span>Show fewer</span><span class="icon-[lucide--chevron-up] w-3.5 h-3.5"></span>';
       } else {
-        moreBtn.innerHTML = `<span>${media.formats.length - 4} more qualities</span><span class="icon-[lucide--chevron-down] w-3.5 h-3.5"></span>`;
+        moreBtn.innerHTML = `<span>${activeList.length - 5} more</span><span class="icon-[lucide--chevron-down] w-3.5 h-3.5"></span>`;
       }
       moreBtn.addEventListener('click', () => {
-        if (expandedMediaIds.has(media.id)) expandedMediaIds.delete(media.id);
-        else expandedMediaIds.add(media.id);
+        if (expandedMediaIds.has(expandKey)) expandedMediaIds.delete(expandKey);
+        else expandedMediaIds.add(expandKey);
         renderVideos();
       });
       card.appendChild(moreBtn);
-    }
-
-    // Subtitles strip if available
-    if (Array.isArray(media.subtitles) && media.subtitles.length > 0) {
-      const subBar = document.createElement('div');
-      subBar.className = 'px-3 py-2 border-t border-line flex items-center gap-1.5 flex-wrap bg-bg/40';
-
-      const subIcon = document.createElement('span');
-      subIcon.className = 'icon-[lucide--subtitles] w-3.5 h-3.5 text-ink-muted shrink-0';
-      subBar.appendChild(subIcon);
-
-      for (const sub of media.subtitles.slice(0, 4)) {
-        const pill = document.createElement('button');
-        pill.type = 'button';
-        pill.className = 'px-2 py-0.5 rounded bg-raised border border-line text-[11px] text-ink-secondary hover:text-ink hover:border-line-strong transition-colors';
-        pill.textContent = sub.label || sub.lang || 'Sub';
-        pill.addEventListener('click', async () => {
-          await sendMsg({ action: 'DOWNLOAD_SUBTITLE', title: media.title, subtitle: sub });
-          showToast('Subtitle saved');
-        });
-        subBar.appendChild(pill);
-      }
-      card.appendChild(subBar);
     }
 
     container.appendChild(card);

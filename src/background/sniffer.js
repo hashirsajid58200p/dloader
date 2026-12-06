@@ -12,6 +12,7 @@ import {
 } from '../shared/schema.js';
 import { parseDashManifest, parseHlsManifest } from './parsers.js';
 import { clearHeaderRules, registerHeaderRules } from './dnr.js';
+import { extractYoutubeVideoId, fetchFullYoutubeMedia, isYoutubeUrl } from './youtube.js';
 
 // Bounded in-memory request header cache (short-lived within a single request lifecycle)
 const requestHeadersCache = new Map();
@@ -191,19 +192,70 @@ export async function upsertTabMedia(tabId, incoming) {
 
   if (enriched.formats.length === 0 && !enriched.isDrm) return;
 
+  // On YouTube tabs, strictly gate to open /watch or /shorts videoId only (never homepage/hover previews)
+  let currentTabUrl = meta.pageUrl || '';
+  if (!currentTabUrl) {
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      currentTabUrl = tab?.url || '';
+    } catch {
+      // ignore
+    }
+  }
+  if (isYoutubeUrl(currentTabUrl)) {
+    const activeVid = extractYoutubeVideoId(currentTabUrl);
+    if (!activeVid) return;
+    if (enriched.dedupKey.startsWith('youtube_') && enriched.dedupKey !== `youtube_${activeVid}`) {
+      return;
+    }
+  }
+
+  // Ensure direct/split videos also expose an MP3 audio option if not already provided
+  if (!enriched.isDrm && !enriched.formats.some((f) => f.protocol === 'mp3')) {
+    const audioCandidate =
+      enriched.formats.find((f) => f.hasVideo === false && f.protocol === 'direct') ||
+      enriched.formats.find((f) => f.audioUrl && f.protocol === 'split') ||
+      enriched.formats.find((f) => f.protocol === 'direct' && f.url);
+    const mp3Src = audioCandidate?.audioUrl || audioCandidate?.url;
+    if (mp3Src) {
+      enriched.formats.push({
+        id: createId('fmt'),
+        url: mp3Src,
+        audioUrl: null,
+        height: 0,
+        bandwidth: 192000,
+        mp3Bitrate: 192000,
+        codec: 'MP3',
+        tier: 'Audio',
+        label: 'MP3 · 192k',
+        ext: 'mp3',
+        protocol: 'mp3',
+        hasVideo: false,
+        hasAudio: true,
+        sizeBytes: 0
+      });
+    }
+  }
+
   // Sort formats highest quality first, audio-only last
   enriched.formats.sort(
     (a, b) => qualityRank(b.height, b.bandwidth, b.hasVideo !== false) - qualityRank(a.height, a.bandwidth, a.hasVideo !== false)
   );
 
+  // If authoritative youtube_<id> arrives, remove fallback sniff entry for cleaner single card
+  let workingItems = enriched.dedupKey.startsWith('youtube_')
+    ? items.filter((x) => !x.dedupKey.startsWith('platform_youtube_sniff_') && (!x.dedupKey.startsWith('youtube_') || x.dedupKey === enriched.dedupKey))
+    : items;
+
   // Merge by dedupKey or platform group key (e.g. youtube_<videoId>)
-  const existingIdx = items.findIndex((x) => x.dedupKey === enriched.dedupKey);
+  const existingIdx = workingItems.findIndex((x) => x.dedupKey === enriched.dedupKey);
   if (existingIdx !== -1) {
-    const prev = items[existingIdx];
+    const prev = workingItems[existingIdx];
     const mergedFormats = [...prev.formats];
     for (const fmt of enriched.formats) {
       const idx = mergedFormats.findIndex(
-        (f) => f.url === fmt.url || (f.label === fmt.label && f.ext === fmt.ext && f.hasVideo === fmt.hasVideo)
+        (f) => f.url === fmt.url && f.protocol === fmt.protocol && f.ext === fmt.ext
+          || (f.label === fmt.label && f.ext === fmt.ext && f.hasVideo === fmt.hasVideo && f.protocol === fmt.protocol)
       );
       if (idx === -1) {
         mergedFormats.push(fmt);
@@ -220,7 +272,7 @@ export async function upsertTabMedia(tabId, incoming) {
       if (!mergedSubs.some((x) => x.url === s.url)) mergedSubs.push(s);
     }
 
-    items[existingIdx] = {
+    workingItems[existingIdx] = {
       ...prev,
       title: enriched.title && enriched.title !== 'Video' ? enriched.title : prev.title,
       thumbnail: enriched.thumbnail || prev.thumbnail,
@@ -232,12 +284,11 @@ export async function upsertTabMedia(tabId, incoming) {
       detectedAt: Date.now()
     };
   } else {
-    // Keep at most 15 detected videos per tab (newest first)
-    items.unshift(enriched);
-    if (items.length > 15) items.length = 15;
+    workingItems.unshift(enriched);
+    if (workingItems.length > 12) workingItems.length = 12;
   }
 
-  await setTabMedia(tabId, items);
+  await setTabMedia(tabId, workingItems);
 }
 
 // Track split Meta (fbcdn/cdninstagram) & YouTube (googlevideo) video/audio pairs per tab
@@ -545,13 +596,21 @@ export function initSniffer() {
   });
 
   chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
-    if (changeInfo.status === 'loading' && changeInfo.url) {
+    if (changeInfo.url) {
       const meta = await getTabMeta(tabId);
-      if (meta.pageUrl && meta.pageUrl !== changeInfo.url) {
+      if (meta.pageUrl !== changeInfo.url) {
         await clearTabMedia(tabId);
         await chrome.storage.session.remove([`split_yt_${tabId}`, `split_meta_${tabId}`]);
+        await setTabMeta(tabId, { pageUrl: changeInfo.url });
+
+        // Immediately trigger multi-client Innertube extraction when a YouTube video opens
+        const ytVid = extractYoutubeVideoId(changeInfo.url);
+        if (ytVid) {
+          fetchFullYoutubeMedia(ytVid).then((media) => {
+            if (media) upsertTabMedia(tabId, media);
+          }).catch(() => {});
+        }
       }
-      await setTabMeta(tabId, { pageUrl: changeInfo.url });
     }
   });
 }

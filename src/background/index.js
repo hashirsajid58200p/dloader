@@ -7,12 +7,14 @@ import {
 } from '../shared/schema.js';
 import { clearAllSessionRules, clearHeaderRules, registerHeaderRules } from './dnr.js';
 import {
+  clearTabMedia,
   getSettings,
   getTabMedia,
   initSniffer,
   setTabMeta,
   upsertTabMedia
 } from './sniffer.js';
+import { extractYoutubeVideoId, fetchFullYoutubeMedia } from './youtube.js';
 import {
   cancelProcessorJob,
   pauseProcessorJob,
@@ -333,6 +335,51 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return;
       }
 
+      case 'REPORT_YOUTUBE_RAW': {
+        if (sender.tab?.id != null && msg.videoId) {
+          const media = await fetchFullYoutubeMedia(msg.videoId, msg.playerResponse, msg.playerJsUrl || '');
+          if (media) {
+            await upsertTabMedia(sender.tab.id, media);
+          }
+        }
+        sendResponse({ ok: true });
+        return;
+      }
+
+      case 'CLEAR_TAB_MEDIA': {
+        if (sender.tab?.id != null) {
+          await clearTabMedia(sender.tab.id);
+          await chrome.storage.session.remove([`split_yt_${sender.tab.id}`, `split_meta_${sender.tab.id}`]);
+          if (msg.url) {
+            await setTabMeta(sender.tab.id, { pageUrl: msg.url });
+          }
+        }
+        sendResponse({ ok: true });
+        return;
+      }
+
+      case 'GET_MY_TAB_MEDIA': {
+        const tabId = sender.tab?.id;
+        if (tabId == null) {
+          sendResponse({ media: [], activeJobs: [] });
+          return;
+        }
+        let media = await getTabMedia(tabId);
+        // On YouTube watch/shorts, if media hasn't populated HD formats yet, fetch via Innertube on demand
+        const ytVid = extractYoutubeVideoId(sender.tab?.url || '');
+        if (ytVid && (media.length === 0 || (media[0]?.formats || []).filter((f) => f.hasVideo !== false).length <= 1)) {
+          const ytMedia = await fetchFullYoutubeMedia(ytVid);
+          if (ytMedia) {
+            await upsertTabMedia(tabId, ytMedia);
+            media = await getTabMedia(tabId);
+          }
+        }
+        const queue = await getQueue();
+        const activeJobs = queue.filter((j) => j.status === 'downloading' || j.status === 'muxing' || j.status === 'paused');
+        sendResponse({ media, activeJobs });
+        return;
+      }
+
       case 'GET_TAB_STATE': {
         const tabId = msg.tabId;
         const [media, queue, history, settings] = await Promise.all([
@@ -348,6 +395,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case 'RESCAN_TAB': {
         const tabId = msg.tabId;
         if (tabId != null) {
+          try {
+            const tab = await chrome.tabs.get(tabId);
+            const ytVid = extractYoutubeVideoId(tab?.url || '');
+            if (ytVid) {
+              const ytMedia = await fetchFullYoutubeMedia(ytVid);
+              if (ytMedia) await upsertTabMedia(tabId, ytMedia);
+            }
+          } catch {
+            // ignore
+          }
           try {
             await chrome.tabs.sendMessage(tabId, { action: 'COLLECT_PAGE_MEDIA' });
           } catch {

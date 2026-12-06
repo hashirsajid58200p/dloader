@@ -1,16 +1,30 @@
 // Dloader Isolated-World Content Script
-// Detects DOM videos (incl. shadow DOM), DRM status, subtitles, metadata, bridges page-hook,
-// and optionally renders a clean matte inline download chip on active videos.
+// - Strict open-video gating (hides on homepage, hover previews, and YouTube ads)
+// - Bridges MAIN-world page-hook payloads to background
+// - Renders standalone floating Dloader Mascot + in-page Video (SD->4K UHD) / Audio (MP3/M4A) / Subs picker
 
-import { DEFAULT_SETTINGS, createId, resolutionToLabel } from '../shared/schema.js';
+import {
+  DEFAULT_SETTINGS,
+  createId,
+  formatBytes,
+  formatSpeed,
+  resolutionToLabel
+} from '../shared/schema.js';
 
 (function () {
   if (window.__dloaderContentLoaded) return;
   window.__dloaderContentLoaded = true;
 
   let inlineButtonEnabled = DEFAULT_SETTINGS.inlineButton;
-  let activeChipHost = null;
-  let activeChipVideo = null;
+  let dismissedForUrl = '';
+  let activeHost = null;
+  let activeShadow = null;
+  let activeVideo = null;
+  let adObserver = null;
+  let popoverOpen = false;
+  let popoverTab = 'video';
+  let currentMedia = null;
+  let activeJobId = null;
 
   function isContextValid() {
     return typeof chrome !== 'undefined' && Boolean(chrome.runtime?.id);
@@ -21,11 +35,8 @@ import { DEFAULT_SETTINGS, createId, resolutionToLabel } from '../shared/schema.
     return new Promise((resolve) => {
       try {
         chrome.runtime.sendMessage(payload, (resp) => {
-          if (chrome.runtime.lastError) {
-            resolve(null);
-          } else {
-            resolve(resp || null);
-          }
+          if (chrome.runtime.lastError) resolve(null);
+          else resolve(resp || null);
         });
       } catch {
         resolve(null);
@@ -33,7 +44,25 @@ import { DEFAULT_SETTINGS, createId, resolutionToLabel } from '../shared/schema.
     });
   }
 
-  // ----- Video discovery & scoring (incl. shadow DOM) -----
+  // ----- Strict Open-Video & Ad Gating -----
+
+  function isYoutubeHost() {
+    return window.location.hostname.includes('youtube.com');
+  }
+
+  function isYoutubeOpenVideoPage() {
+    if (!isYoutubeHost()) return true;
+    const p = window.location.pathname;
+    return p.startsWith('/watch') || p.startsWith('/shorts/');
+  }
+
+  function isYoutubeAdPlaying() {
+    if (!isYoutubeHost()) return false;
+    const player = document.querySelector('.html5-video-player');
+    if (!player) return false;
+    return player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting');
+  }
+
   function getAllVideos() {
     const videos = Array.from(document.querySelectorAll('video'));
     try {
@@ -46,35 +75,51 @@ import { DEFAULT_SETTINGS, createId, resolutionToLabel } from '../shared/schema.
         }
       }
     } catch {
-      // ignore closed/restricted shadow roots
+      // ignore restricted shadow roots
     }
     return Array.from(new Set(videos));
   }
 
+  function isRealOpenVideo(v) {
+    if (!v || !document.contains(v)) return false;
+    const rect = v.getBoundingClientRect();
+    if (rect.width < 280 || rect.height < 160) return false;
+    if (rect.bottom <= 20 || rect.top >= window.innerHeight - 20) return false;
+
+    if (isYoutubeHost()) {
+      if (!isYoutubeOpenVideoPage()) return false;
+      if (isYoutubeAdPlaying()) return false;
+      return v.classList.contains('html5-main-video') || rect.width >= 320;
+    }
+
+    // General sites: require real loaded media (skip silent hover preview thumbnails & short ad loops)
+    if (v.readyState < 2 && v.paused && v.currentTime === 0) return false;
+    const dur = v.duration;
+    if (Number.isFinite(dur) && dur > 0 && dur < 5) return false;
+    return true;
+  }
+
   function scoreVideo(v) {
-    if (!v) return -1;
-    const width = v.offsetWidth || v.videoWidth || 0;
-    const height = v.offsetHeight || v.videoHeight || 0;
+    const rect = v.getBoundingClientRect();
     const duration = Number.isFinite(v.duration) ? v.duration : 0;
-    let score = width * height;
-    if (width < 120 || height < 80) score -= 5000000;
-    if (!v.paused && !v.ended) score += 600000;
+    let score = rect.width * rect.height;
+    if (!v.paused && !v.ended) score += 800000;
     if (duration > 20) score += 1000000 + duration * 100;
-    if (v.currentTime > 0) score += 80000;
-    if (v.classList.contains('html5-main-video')) score += 8000000;
+    if (v.currentTime > 0) score += 100000;
+    if (v.classList.contains('html5-main-video')) score += 10000000;
     return score;
   }
 
-  function findBestVideo() {
-    const videos = getAllVideos();
-    if (videos.length === 0) return null;
-    videos.sort((a, b) => scoreVideo(b) - scoreVideo(a));
-    return videos[0];
+  function findBestOpenVideo() {
+    if (!isYoutubeOpenVideoPage() || isYoutubeAdPlaying()) return null;
+    const candidates = getAllVideos().filter(isRealOpenVideo);
+    if (candidates.length === 0) return null;
+    candidates.sort((a, b) => scoreVideo(b) - scoreVideo(a));
+    return candidates[0];
   }
 
   function getCleanTitle() {
-    const host = window.location.hostname;
-    if (host.includes('youtube.com')) {
+    if (isYoutubeHost()) {
       const h1 = document.querySelector('ytd-watch-metadata h1, h1.ytd-video-primary-info-renderer');
       if (h1?.textContent?.trim()) return h1.textContent.trim();
     }
@@ -84,18 +129,12 @@ import { DEFAULT_SETTINGS, createId, resolutionToLabel } from '../shared/schema.
   }
 
   function getThumbnail(video) {
-    const host = window.location.hostname;
-    if (host.includes('youtube.com')) {
+    if (isYoutubeHost()) {
       const u = new URL(window.location.href);
       const vid = u.pathname.startsWith('/shorts/') ? u.pathname.split('/')[2] : u.searchParams.get('v');
       if (vid) return `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
     }
-    const selectors = [
-      'meta[property="og:image"]',
-      'meta[name="twitter:image"]',
-      'meta[property="twitter:image"]'
-    ];
-    for (const sel of selectors) {
+    for (const sel of ['meta[property="og:image"]', 'meta[name="twitter:image"]', 'meta[property="twitter:image"]']) {
       const content = document.querySelector(sel)?.getAttribute('content');
       if (content && content.startsWith('http')) return content;
     }
@@ -107,24 +146,19 @@ import { DEFAULT_SETTINGS, createId, resolutionToLabel } from '../shared/schema.
     const subs = [];
     const seen = new Set();
     for (const v of videos) {
-      const tracks = v.querySelectorAll('track[src]');
-      for (const t of tracks) {
+      for (const t of v.querySelectorAll('track[src]')) {
         const kind = (t.kind || 'subtitles').toLowerCase();
         if (kind !== 'subtitles' && kind !== 'captions') continue;
-        const src = t.src;
-        if (!src || !src.startsWith('http') || seen.has(src)) continue;
-        seen.add(src);
-        subs.push({
-          url: src,
-          label: t.label || t.srclang || 'Subtitles',
-          lang: t.srclang || ''
-        });
+        if (!t.src || !t.src.startsWith('http') || seen.has(t.src)) continue;
+        seen.add(t.src);
+        subs.push({ url: t.src, label: t.label || t.srclang || 'Subtitles', lang: t.srclang || '' });
       }
     }
     return subs;
   }
 
   function reportDirectDomVideos(videos, meta) {
+    if (isYoutubeHost()) return; // YouTube uses dedicated multi-client Innertube + cipher extractor
     for (const v of videos) {
       const isDrm = Boolean(v.mediaKeys);
       const candidates = [];
@@ -148,6 +182,7 @@ import { DEFAULT_SETTINGS, createId, resolutionToLabel } from '../shared/schema.
           url: u,
           height: h,
           width: w,
+          tier: h >= 2160 ? '4K UHD' : h >= 1440 ? '2K QHD' : h >= 1080 ? 'FHD' : h >= 720 ? 'HD' : h > 0 ? 'SD' : '',
           label: h ? resolutionToLabel(h, w) : (isHls ? 'HLS' : ext.toUpperCase()),
           ext,
           protocol: isHls ? 'hls' : 'direct',
@@ -167,10 +202,7 @@ import { DEFAULT_SETTINGS, createId, resolutionToLabel } from '../shared/schema.
           duration: Number.isFinite(v.duration) ? v.duration : 0,
           protocol: formats[0]?.protocol || 'direct',
           isDrm,
-          headers: {
-            referer: window.location.href,
-            origin: window.location.origin
-          },
+          headers: { referer: window.location.href, origin: window.location.origin },
           formats,
           subtitles: meta.subtitles
         }
@@ -178,11 +210,565 @@ import { DEFAULT_SETTINGS, createId, resolutionToLabel } from '../shared/schema.
     }
   }
 
+  // ----- Standalone Floating Mascot + In-Page Format Picker Popover (Shadow DOM) -----
+
+  function removeFloatingWidget() {
+    popoverOpen = false;
+    if (activeHost) {
+      activeHost.remove();
+      activeHost = null;
+      activeShadow = null;
+      activeVideo = null;
+    }
+  }
+
+  function positionFloatingWidget() {
+    if (!activeHost || !activeVideo) return;
+    if (!document.contains(activeVideo) || !isRealOpenVideo(activeVideo)) {
+      activeHost.style.display = 'none';
+      return;
+    }
+    const rect = activeVideo.getBoundingClientRect();
+    activeHost.style.display = 'block';
+    const top = Math.max(10, rect.top + 12);
+    const right = Math.max(10, window.innerWidth - rect.right + 12);
+    activeHost.style.top = `${top}px`;
+    activeHost.style.right = `${right}px`;
+  }
+
+  function setMascotCaption(text, accent = false) {
+    if (!activeShadow) return;
+    const cap = activeShadow.getElementById('dl-caption');
+    if (!cap) return;
+    cap.textContent = text;
+    cap.classList.toggle('active', accent);
+  }
+
+  function renderPopoverContent() {
+    if (!activeShadow) return;
+    const panel = activeShadow.getElementById('dl-popover');
+    if (!panel) return;
+    panel.classList.toggle('open', popoverOpen);
+    if (!popoverOpen) return;
+
+    const titleEl = activeShadow.getElementById('dl-pop-title');
+    const bestBtn = activeShadow.getElementById('dl-best-btn');
+    const subsTabBtn = activeShadow.getElementById('dl-tab-subs');
+    const bodyEl = activeShadow.getElementById('dl-pop-body');
+
+    // Sync active tab visual
+    activeShadow.querySelectorAll('.tab-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.tab === popoverTab);
+    });
+
+    if (!currentMedia) {
+      titleEl.textContent = getCleanTitle();
+      bestBtn.style.display = 'none';
+      subsTabBtn.style.display = 'none';
+      bodyEl.innerHTML = '<div class="empty-msg">Scanning video qualities…</div>';
+      return;
+    }
+
+    titleEl.textContent = currentMedia.title || getCleanTitle();
+
+    if (currentMedia.isDrm && (!currentMedia.formats || currentMedia.formats.length === 0)) {
+      bestBtn.style.display = 'none';
+      subsTabBtn.style.display = 'none';
+      bodyEl.innerHTML = `
+        <div class="drm-box">
+          <img src="${chrome.runtime.getURL('images/mascot-error.png')}" alt="" />
+          <div>
+            <div class="drm-title">DRM protected</div>
+            <div class="drm-sub">Encrypted stream cannot be downloaded</div>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    const formats = currentMedia.formats || [];
+    const videoFormats = formats.filter((f) => f.hasVideo !== false);
+    const audioFormats = formats.filter((f) => f.hasVideo === false);
+    const subs = currentMedia.subtitles || [];
+
+    subsTabBtn.style.display = subs.length > 0 ? 'inline-flex' : 'none';
+    if (popoverTab === 'subs' && subs.length === 0) popoverTab = 'video';
+
+    bestBtn.style.display = videoFormats.length > 0 ? 'inline-flex' : 'none';
+    bestBtn.onclick = () => triggerFormatDownload(currentMedia, videoFormats[0]);
+
+    bodyEl.replaceChildren();
+
+    if (popoverTab === 'video') {
+      if (videoFormats.length === 0) {
+        bodyEl.innerHTML = '<div class="empty-msg">No video qualities found</div>';
+        return;
+      }
+      for (const fmt of videoFormats) {
+        bodyEl.appendChild(createFormatRow(currentMedia, fmt));
+      }
+    } else if (popoverTab === 'audio') {
+      if (audioFormats.length === 0) {
+        bodyEl.innerHTML = '<div class="empty-msg">No audio tracks found</div>';
+        return;
+      }
+      for (const fmt of audioFormats) {
+        bodyEl.appendChild(createFormatRow(currentMedia, fmt));
+      }
+    } else if (popoverTab === 'subs') {
+      for (const sub of subs) {
+        const row = document.createElement('div');
+        row.className = 'fmt-row';
+
+        const left = document.createElement('div');
+        left.className = 'fmt-left';
+        const lbl = document.createElement('span');
+        lbl.className = 'fmt-label';
+        lbl.textContent = sub.label || sub.lang || 'Subtitles';
+        const meta = document.createElement('span');
+        meta.className = 'fmt-meta';
+        meta.textContent = sub.url.toLowerCase().includes('.srt') ? 'SRT' : 'VTT';
+        left.append(lbl, meta);
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'fmt-btn';
+        btn.textContent = 'Save';
+        btn.addEventListener('click', async () => {
+          await safeSendMessage({ action: 'DOWNLOAD_SUBTITLE', title: currentMedia.title, subtitle: sub });
+          btn.textContent = 'Saved';
+          setTimeout(() => { btn.textContent = 'Save'; }, 1500);
+        });
+
+        row.append(left, btn);
+        bodyEl.appendChild(row);
+      }
+    }
+  }
+
+  function createFormatRow(media, fmt) {
+    const row = document.createElement('div');
+    row.className = 'fmt-row';
+
+    const left = document.createElement('div');
+    left.className = 'fmt-left';
+
+    const label = document.createElement('span');
+    label.className = 'fmt-label';
+    label.textContent = fmt.label || 'Auto';
+    left.appendChild(label);
+
+    if (fmt.tier && fmt.hasVideo !== false) {
+      const badge = document.createElement('span');
+      badge.className = fmt.height >= 2160 ? 'tier-badge uhd' : (fmt.height >= 1080 ? 'tier-badge fhd' : 'tier-badge');
+      badge.textContent = fmt.tier;
+      left.appendChild(badge);
+    }
+
+    const parts = [(fmt.ext || 'mp4').toUpperCase()];
+    if (fmt.fps >= 50) parts.push(`${Math.round(fmt.fps)}fps`);
+    if (fmt.codec && fmt.hasVideo !== false) parts.push(fmt.codec);
+    const sz = formatBytes(fmt.sizeBytes || fmt.estimatedBytes);
+    if (sz) parts.push(sz);
+
+    const meta = document.createElement('span');
+    meta.className = 'fmt-meta';
+    meta.textContent = parts.join(' · ');
+    left.appendChild(meta);
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'fmt-btn';
+    btn.textContent = 'Download';
+    btn.addEventListener('click', () => triggerFormatDownload(media, fmt));
+
+    row.append(left, btn);
+    return row;
+  }
+
+  async function triggerFormatDownload(media, fmt) {
+    popoverOpen = false;
+    renderPopoverContent();
+    setMascotCaption('Starting…', true);
+
+    const resp = await safeSendMessage({ action: 'START_DOWNLOAD', media, format: fmt });
+    if (resp?.success) {
+      activeJobId = resp.jobId;
+      setMascotCaption('0%', true);
+    } else {
+      setMascotCaption('Failed', false);
+      setTimeout(() => setMascotCaption('Download', false), 2200);
+    }
+  }
+
+  async function togglePopover() {
+    popoverOpen = !popoverOpen;
+    if (popoverOpen) {
+      renderPopoverContent(); // Show instant state or spinner
+      const resp = await safeSendMessage({ action: 'GET_MY_TAB_MEDIA' });
+      if (resp?.media && resp.media.length > 0) {
+        currentMedia = resp.media[0];
+      }
+      renderPopoverContent();
+    } else {
+      renderPopoverContent();
+    }
+  }
+
+  function mountFloatingMascot(video) {
+    if (dismissedForUrl === window.location.href) return;
+    if (activeVideo === video && activeHost) {
+      positionFloatingWidget();
+      return;
+    }
+    removeFloatingWidget();
+    activeVideo = video;
+
+    const host = document.createElement('div');
+    host.id = 'dloader-mascot-host';
+    host.style.cssText = 'position:fixed;z-index:2147483644;pointer-events:auto;';
+
+    const shadow = host.attachShadow({ mode: 'open' });
+    const style = document.createElement('style');
+    style.textContent = `
+      * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+      .wrap { position: relative; display: flex; flex-direction: column; align-items: flex-end; }
+      .trigger {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 3px;
+        background: transparent;
+        border: none;
+        padding: 2px;
+        cursor: pointer;
+        opacity: 0.9;
+        transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease;
+      }
+      .trigger:hover { opacity: 1; transform: translateY(-1px); }
+      .trigger:active { transform: scale(0.96); }
+      .mascot {
+        width: 44px;
+        height: 44px;
+        object-fit: contain;
+        display: block;
+        filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.45));
+      }
+      .caption {
+        padding: 2px 7px;
+        border-radius: 6px;
+        background: #19191b;
+        color: #ededed;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        font-size: 11px;
+        font-weight: 600;
+        line-height: 14px;
+        letter-spacing: 0.01em;
+        white-space: nowrap;
+        font-variant-numeric: tabular-nums;
+      }
+      .caption.active {
+        background: #e85d2a;
+        border-color: #e85d2a;
+        color: #ffffff;
+      }
+      .dismiss {
+        position: absolute;
+        top: -2px;
+        right: -4px;
+        width: 18px;
+        height: 18px;
+        border-radius: 999px;
+        background: #19191b;
+        color: #a1a1a6;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        font-size: 11px;
+        line-height: 1;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        opacity: 0;
+        transition: opacity 140ms ease, color 140ms ease;
+      }
+      .wrap:hover .dismiss { opacity: 1; }
+      .dismiss:hover { color: #ffffff; background: #2b2b2e; }
+
+      .popover {
+        display: none;
+        margin-top: 8px;
+        width: 326px;
+        background: #19191b;
+        color: #ededed;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 12px;
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
+        overflow: hidden;
+      }
+      .popover.open { display: flex; flex-direction: column; }
+      .pop-head {
+        padding: 10px 12px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .pop-title {
+        flex: 1;
+        min-width: 0;
+        font-size: 12px;
+        font-weight: 600;
+        color: #ededed;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .best-btn {
+        height: 24px;
+        padding: 0 9px;
+        border-radius: 6px;
+        background: #e85d2a;
+        color: #ffffff;
+        border: none;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+        align-items: center;
+        white-space: nowrap;
+      }
+      .best-btn:hover { opacity: 0.92; }
+      .close-btn {
+        width: 24px;
+        height: 24px;
+        border-radius: 6px;
+        background: transparent;
+        border: none;
+        color: #a1a1a6;
+        font-size: 15px;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .close-btn:hover { background: #232325; color: #ededed; }
+
+      .tabs {
+        display: flex;
+        gap: 4px;
+        padding: 8px 12px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        background: #141415;
+      }
+      .tab-btn {
+        height: 26px;
+        padding: 0 10px;
+        border-radius: 6px;
+        border: 1px solid transparent;
+        background: transparent;
+        color: #a1a1a6;
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+      }
+      .tab-btn:hover { color: #ededed; }
+      .tab-btn.active {
+        background: #232325;
+        border-color: rgba(255, 255, 255, 0.12);
+        color: #ededed;
+      }
+
+      .pop-body {
+        max-height: 260px;
+        overflow-y: auto;
+      }
+      .pop-body::-webkit-scrollbar { width: 6px; }
+      .pop-body::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.16); border-radius: 99px; }
+
+      .fmt-row {
+        height: 40px;
+        padding: 0 12px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+      }
+      .fmt-row:last-child { border-bottom: none; }
+      .fmt-row:hover { background: #232325; }
+      .fmt-left {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+        font-variant-numeric: tabular-nums;
+      }
+      .fmt-label {
+        font-size: 12px;
+        font-weight: 600;
+        color: #ededed;
+        white-space: nowrap;
+      }
+      .tier-badge {
+        padding: 1px 5px;
+        border-radius: 4px;
+        background: #232325;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        color: #a1a1a6;
+        font-size: 10px;
+        font-weight: 600;
+        white-space: nowrap;
+      }
+      .tier-badge.uhd { color: #f2b830; border-color: rgba(242, 184, 48, 0.35); }
+      .tier-badge.fhd { color: #e85d2a; border-color: rgba(232, 93, 42, 0.35); }
+      .fmt-meta {
+        font-size: 11px;
+        color: #85858b;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .fmt-btn {
+        height: 26px;
+        padding: 0 10px;
+        border-radius: 6px;
+        background: #ededed;
+        color: #141415;
+        border: none;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+        flex-shrink: 0;
+      }
+      .fmt-btn:hover { opacity: 0.9; }
+      .empty-msg {
+        padding: 22px 14px;
+        text-align: center;
+        font-size: 12px;
+        color: #85858b;
+      }
+      .drm-box {
+        padding: 14px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .drm-box img { width: 42px; height: 42px; object-fit: contain; }
+      .drm-title { font-size: 12px; font-weight: 600; color: #ededed; }
+      .drm-sub { font-size: 11px; color: #85858b; margin-top: 2px; }
+    `;
+
+    const wrap = document.createElement('div');
+    wrap.className = 'wrap';
+
+    const trigger = document.createElement('button');
+    trigger.type = 'button';
+    trigger.className = 'trigger';
+    trigger.title = 'Download with Dloader';
+
+    const img = document.createElement('img');
+    img.className = 'mascot';
+    img.src = chrome.runtime.getURL('images/mascot-ready.png');
+    img.alt = 'Dloader';
+
+    const caption = document.createElement('span');
+    caption.id = 'dl-caption';
+    caption.className = 'caption';
+    caption.textContent = 'Download';
+
+    trigger.append(img, caption);
+    trigger.addEventListener('click', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      togglePopover();
+    });
+
+    const dismiss = document.createElement('button');
+    dismiss.type = 'button';
+    dismiss.className = 'dismiss';
+    dismiss.title = 'Hide';
+    dismiss.textContent = '×';
+    dismiss.addEventListener('click', (e) => {
+      e.stopPropagation();
+      dismissedForUrl = window.location.href;
+      removeFloatingWidget();
+    });
+
+    const popover = document.createElement('div');
+    popover.id = 'dl-popover';
+    popover.className = 'popover';
+    popover.innerHTML = `
+      <div class="pop-head">
+        <span id="dl-pop-title" class="pop-title">Video</span>
+        <button id="dl-best-btn" type="button" class="best-btn">Best MP4</button>
+        <button id="dl-close-btn" type="button" class="close-btn" aria-label="Close">×</button>
+      </div>
+      <div class="tabs">
+        <button type="button" class="tab-btn active" data-tab="video">Video</button>
+        <button type="button" class="tab-btn" data-tab="audio">Audio</button>
+        <button id="dl-tab-subs" type="button" class="tab-btn" data-tab="subs">Subs</button>
+      </div>
+      <div id="dl-pop-body" class="pop-body"></div>
+    `;
+
+    popover.addEventListener('click', (e) => e.stopPropagation());
+    popover.querySelector('#dl-close-btn').addEventListener('click', () => {
+      popoverOpen = false;
+      renderPopoverContent();
+    });
+    popover.querySelectorAll('.tab-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        popoverTab = btn.dataset.tab;
+        renderPopoverContent();
+      });
+    });
+
+    wrap.append(trigger, dismiss, popover);
+    shadow.append(style, wrap);
+    document.documentElement.appendChild(host);
+
+    activeHost = host;
+    activeShadow = shadow;
+    positionFloatingWidget();
+  }
+
+  // Close popover when clicking outside on the webpage
+  document.addEventListener('click', () => {
+    if (popoverOpen) {
+      popoverOpen = false;
+      renderPopoverContent();
+    }
+  });
+
+  function watchYoutubeAdClass() {
+    if (!isYoutubeHost() || adObserver) return;
+    const player = document.querySelector('.html5-video-player');
+    if (!player) return;
+    adObserver = new MutationObserver(() => {
+      if (isYoutubeAdPlaying()) {
+        removeFloatingWidget();
+      } else {
+        requestAnimationFrame(scanAndReportPage);
+      }
+    });
+    adObserver.observe(player, { attributes: true, attributeFilter: ['class'] });
+  }
+
   function scanAndReportPage() {
     if (!isContextValid()) return;
-    const videos = getAllVideos();
-    const best = findBestVideo();
+    watchYoutubeAdClass();
+
     const isTop = window.top === window;
+    if (isYoutubeHost() && !isYoutubeOpenVideoPage()) {
+      removeFloatingWidget();
+      return;
+    }
+
+    const videos = getAllVideos();
+    const best = findBestOpenVideo();
 
     const meta = {
       title: isTop ? getCleanTitle() : '',
@@ -197,149 +783,54 @@ import { DEFAULT_SETTINGS, createId, resolutionToLabel } from '../shared/schema.
       safeSendMessage({ action: 'PAGE_META_UPDATE', ...meta });
     }
     if (videos.length > 0) {
-      reportDirectDomVideos(videos, {
-        ...meta,
-        title: meta.title || getCleanTitle()
-      });
+      reportDirectDomVideos(videos, { ...meta, title: meta.title || getCleanTitle() });
     }
-    if (inlineButtonEnabled && best && (best.offsetWidth >= 260 && best.offsetHeight >= 150)) {
-      attachInlineChip(best);
-    } else if (!inlineButtonEnabled) {
-      removeInlineChip();
+
+    if (inlineButtonEnabled && best) {
+      mountFloatingMascot(best);
+    } else {
+      removeFloatingWidget();
     }
-  }
-
-  // ----- Optional Matte Inline Download Chip (Shadow DOM, zero style bleed) -----
-  function removeInlineChip() {
-    if (activeChipHost) {
-      activeChipHost.remove();
-      activeChipHost = null;
-      activeChipVideo = null;
-    }
-  }
-
-  function positionInlineChip() {
-    if (!activeChipHost || !activeChipVideo) return;
-    if (!document.contains(activeChipVideo)) {
-      removeInlineChip();
-      return;
-    }
-    const rect = activeChipVideo.getBoundingClientRect();
-    if (rect.width < 240 || rect.height < 140 || rect.bottom < 0 || rect.top > window.innerHeight) {
-      activeChipHost.style.display = 'none';
-      return;
-    }
-    activeChipHost.style.display = 'block';
-    activeChipHost.style.top = `${Math.max(8, rect.top + 10)}px`;
-    activeChipHost.style.left = `${Math.max(8, rect.right - 118)}px`;
-  }
-
-  function attachInlineChip(video) {
-    if (activeChipVideo === video && activeChipHost) {
-      positionInlineChip();
-      return;
-    }
-    removeInlineChip();
-    activeChipVideo = video;
-
-    const host = document.createElement('div');
-    host.id = 'dloader-inline-chip-host';
-    host.style.cssText = 'position:fixed;z-index:2147483640;pointer-events:auto;';
-
-    const shadow = host.attachShadow({ mode: 'open' });
-    const style = document.createElement('style');
-    style.textContent = `
-      .chip {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        height: 28px;
-        padding: 0 10px 0 6px;
-        border-radius: 8px;
-        background: #19191b;
-        color: #ededed;
-        border: 1px solid rgba(255, 255, 255, 0.14);
-        font: 500 12px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-        cursor: pointer;
-        opacity: 0.72;
-        transition: opacity 140ms ease, background-color 140ms ease, transform 120ms ease;
-        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
-      }
-      .chip:hover {
-        opacity: 1;
-        background: #232325;
-      }
-      .chip:active {
-        transform: scale(0.97);
-      }
-      .chip img {
-        width: 16px;
-        height: 16px;
-        border-radius: 4px;
-        display: block;
-      }
-      .chip.saved {
-        background: #e85d2a;
-        border-color: #e85d2a;
-        color: #ffffff;
-        opacity: 1;
-      }
-    `;
-
-    const btn = document.createElement('button');
-    btn.className = 'chip';
-    btn.type = 'button';
-
-    const img = document.createElement('img');
-    img.src = chrome.runtime.getURL('images/logo.png');
-    img.alt = '';
-
-    const label = document.createElement('span');
-    label.textContent = 'Download';
-
-    btn.append(img, label);
-    btn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      e.preventDefault();
-      label.textContent = 'Starting…';
-      const resp = await safeSendMessage({ action: 'QUICK_DOWNLOAD_BEST' });
-      if (resp?.success) {
-        btn.classList.add('saved');
-        label.textContent = 'Queued';
-        setTimeout(() => {
-          btn.classList.remove('saved');
-          label.textContent = 'Download';
-        }, 1800);
-      } else {
-        label.textContent = 'Open popup';
-        setTimeout(() => { label.textContent = 'Download'; }, 1600);
-      }
-    });
-
-    shadow.append(style, btn);
-    document.documentElement.appendChild(host);
-    activeChipHost = host;
-    positionInlineChip();
   }
 
   // ----- Bridge MAIN-world page-hook messages -----
   window.addEventListener('message', (event) => {
-    if (event.source !== window || event.data?.type !== 'DLOADER_PLATFORM_MEDIA') return;
-    const media = event.data.payload;
-    if (!media) return;
-    safeSendMessage({
-      action: 'REPORT_PLATFORM_MEDIA',
-      media: {
-        ...media,
-        headers: {
-          referer: window.location.href,
-          origin: window.location.origin
-        }
+    if (event.source !== window || !event.data?.type) return;
+
+    if (event.data.type === 'DLOADER_ROUTE_CHANGE') {
+      currentMedia = null;
+      activeJobId = null;
+      dismissedForUrl = '';
+      removeFloatingWidget();
+      safeSendMessage({ action: 'CLEAR_TAB_MEDIA', url: event.data.payload?.url || window.location.href });
+      return;
+    }
+
+    if (event.data.type === 'DLOADER_YOUTUBE_PLAYER_RAW') {
+      const p = event.data.payload;
+      if (p?.videoId) {
+        safeSendMessage({
+          action: 'REPORT_YOUTUBE_RAW',
+          videoId: p.videoId,
+          playerJsUrl: p.playerJsUrl || '',
+          playerResponse: p.playerResponse
+        });
       }
-    });
+      return;
+    }
+
+    if (event.data.type === 'DLOADER_PLATFORM_MEDIA' && event.data.payload) {
+      safeSendMessage({
+        action: 'REPORT_PLATFORM_MEDIA',
+        media: {
+          ...event.data.payload,
+          headers: { referer: window.location.href, origin: window.location.origin }
+        }
+      });
+    }
   });
 
-  // Load settings & watch for toggle changes
+  // Live progress updates on the floating mascot caption + settings sync
   if (isContextValid()) {
     chrome.storage.local.get('dloader_settings', (res) => {
       inlineButtonEnabled = res?.dloader_settings?.inlineButton ?? DEFAULT_SETTINGS.inlineButton;
@@ -349,10 +840,26 @@ import { DEFAULT_SETTINGS, createId, resolutionToLabel } from '../shared/schema.
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area === 'local' && changes.dloader_settings) {
         inlineButtonEnabled = changes.dloader_settings.newValue?.inlineButton ?? true;
-        if (!inlineButtonEnabled) {
-          removeInlineChip();
+        if (!inlineButtonEnabled) removeFloatingWidget();
+        else scanAndReportPage();
+      }
+      if (area === 'session' && changes.dloader_queue && activeJobId) {
+        const jobs = changes.dloader_queue.newValue || [];
+        const job = jobs.find((j) => j.id === activeJobId);
+        if (!job) return;
+        if (job.status === 'completed') {
+          setMascotCaption('Saved', true);
+          activeJobId = null;
+          setTimeout(() => setMascotCaption('Download', false), 2200);
+        } else if (job.status === 'error') {
+          setMascotCaption('Error', false);
+          activeJobId = null;
+          setTimeout(() => setMascotCaption('Download', false), 2500);
+        } else if (job.status === 'muxing') {
+          setMascotCaption('Merging…', true);
         } else {
-          scanAndReportPage();
+          const spd = job.speedBps > 0 ? ` · ${formatSpeed(job.speedBps)}` : '';
+          setMascotCaption(`${job.progress || 0}%${spd}`, true);
         }
       }
     });
@@ -367,31 +874,28 @@ import { DEFAULT_SETTINGS, createId, resolutionToLabel } from '../shared/schema.
     });
   }
 
-  // Event-driven updates (no heavy 1s polling loop!)
   document.addEventListener('play', (e) => {
-    if (e.target?.tagName === 'VIDEO') {
-      requestAnimationFrame(scanAndReportPage);
-    }
+    if (e.target?.tagName === 'VIDEO') requestAnimationFrame(scanAndReportPage);
   }, true);
 
   document.addEventListener('loadedmetadata', (e) => {
-    if (e.target?.tagName === 'VIDEO') {
-      requestAnimationFrame(scanAndReportPage);
-    }
+    if (e.target?.tagName === 'VIDEO') requestAnimationFrame(scanAndReportPage);
   }, true);
 
   window.addEventListener('scroll', () => {
-    if (activeChipHost) requestAnimationFrame(positionInlineChip);
+    if (activeHost) requestAnimationFrame(positionFloatingWidget);
   }, { passive: true });
 
   window.addEventListener('resize', () => {
-    if (activeChipHost) requestAnimationFrame(positionInlineChip);
+    if (activeHost) requestAnimationFrame(positionFloatingWidget);
   }, { passive: true });
 
   document.addEventListener('yt-navigate-finish', () => {
-    removeInlineChip();
-    setTimeout(scanAndReportPage, 900);
+    currentMedia = null;
+    dismissedForUrl = '';
+    removeFloatingWidget();
+    setTimeout(scanAndReportPage, 700);
   });
 
-  setTimeout(scanAndReportPage, 800);
+  setTimeout(scanAndReportPage, 900);
 })();
