@@ -6,7 +6,7 @@ export const DEFAULT_SETTINGS = {
   skipAdVideos: true,
   companion_enabled: false,
   proxyUrl: '',
-  threads: 8,
+  threads: 4,
   minSizeBytes: 512 * 1024 // 512 KB default to skip tiny ads & previews
 };
 

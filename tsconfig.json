@@ -19,6 +19,9 @@
     "src/storage/**/*.js",
     "src/background/dnr.js",
     "src/background/host-manager.js",
+    "src/engine/state-machine.js",
+    "src/engine/rate-limiter.js",
+    "src/engine/range-engine.js",
     "src/engine/worker.js",
     "src/engine/host-bridge.js",
     "src/offscreen/index.js"
