@@ -9,3 +9,8 @@ All notable changes to Dloader are documented in this file.
 - Added Chromium and Firefox chaos test harness (`tools/chaos/`) with killable proxy and Firefox RDP loader (`npm run chaos`).
 - Recorded baseline chaos benchmark results (`bench/results/baseline.json` and `bench/results/baseline.md`: 17/40 passed, 42.5%).
 - Added architecture audit map (`docs/phases/PHASE_0.md`) and manual/VM hard power-loss test protocol (`docs/testing/POWER_LOSS.md`).
+- Added single-source identity/key constants (`src/shared/constants.js`) and race-free per-job storage (`job_<id>` + `job_index`) with promise mutex (`src/shared/storage.js`).
+- Eliminated Service Worker in-memory critical state (persisted DNR rule ownership/IDs, notification metadata, tab extraction cache) and gated companion engine behind `companion_enabled` (default `false`).
+- Removed all `innerHTML` usage across UI and content scripts and enforced via ESLint (`eslint.config.mjs`).
+- Moved browser download engine into a dedicated Web Worker (`src/engine/worker.js` + `src/engine/host-bridge.js`) supervised by `src/background/host-manager.js` with heartbeat monitoring, respawn, and `onStartup`/`onInstalled` recovery hooks.
+- Moved built outputs to `dist/chrome/`, `dist/firefox/`, and configurable Firefox zip (`DLOADER_FIREFOX_OUT`), added `STORE_BUILD` build flag, `tsconfig.json` (`checkJs`), unit tests (`node:test`), and GitHub Actions CI.
