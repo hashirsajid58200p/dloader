@@ -65,15 +65,14 @@ async function hasActiveWorkerJobs() {
   return jobs.some(
     (j) =>
       j.engine === 'browser' &&
-      j.protocol !== 'direct' &&
-      (j.status === 'downloading' || j.status === 'muxing')
+      (j.status === 'downloading' || j.status === 'muxing' || j.status === 'waiting')
   );
 }
 
 /**
  * Recovery pass invoked on browser startup, extension install/update, and engine host respawn.
- * Phase 1 normalizes orphaned in-flight jobs to `paused` (`recovered: true`) and ensures host/poller liveness;
- * Phase 5 extends this with OPFS `verifyTail`, validator checks, and header re-registration.
+ * Normalizes orphaned in-flight jobs to `paused` (`recovered: true`) while preserving their
+ * OPFS + IndexedDB journal state for exact chunk-level resume.
  */
 async function runRecoveryPass(reason = 'startup') {
   const jobs = await listJobs();
@@ -83,37 +82,35 @@ async function runRecoveryPass(reason = 'startup') {
   );
 
   let hasUnfinishedWorkerJobs = false;
-  let hasActiveDirectJobs = false;
 
   for (const job of jobs) {
-    if (job.status === 'downloading' || job.status === 'muxing') {
-      if (job.engine === 'browser' && job.protocol === 'direct' && job.downloadId != null) {
-        // Reconcile direct browser downloads against chrome.downloads state
+    if (job.status === 'downloading' || job.status === 'muxing' || job.status === 'waiting') {
+      if (job.engine === 'browser' && job.stagedHandoff && job.downloadId != null) {
+        // Reconcile a job that crashed right during final browser handoff
         try {
           const [dl] = await chrome.downloads.search({ id: job.downloadId });
-          if (dl && dl.state === 'in_progress') {
-            hasActiveDirectJobs = true;
-            continue;
-          }
-          if (dl && dl.state === 'complete') {
-            const sizeBytes = dl.fileSize > 0 ? dl.fileSize : job.totalBytes || job.downloadedBytes;
+          const expectedSize = job.expectedSize || job.totalBytes || 0;
+          if (dl && dl.state === 'complete' && dl.exists !== false && (!expectedSize || dl.fileSize === expectedSize)) {
+            const sizeBytes = dl.fileSize > 0 ? dl.fileSize : expectedSize;
             const completed = await updateJob(job.id, {
               status: 'completed',
+              state: 'done',
               progress: 100,
               speedBps: 0,
               eta: 0,
               totalBytes: sizeBytes
             });
             await clearHeaderRules(job.id);
+            sendToEngineHost({ action: 'CONFIRM_HANDOFF_COMPLETE', jobId: job.id, finalSizeBytes: sizeBytes }, { ensureAlive: true }).catch(() => {});
             if (completed) await addHistoryEntry(completed);
             continue;
           }
         } catch {
-          // fall through to pause normalization
+          // fall through to pause normalization (OPFS staging preserved!)
         }
       }
 
-      if (job.engine === 'browser' && job.protocol !== 'direct') {
+      if (job.engine === 'browser') {
         if (liveWorkerJobs.has(job.id)) {
           hasUnfinishedWorkerJobs = true;
           continue;
@@ -121,15 +118,16 @@ async function runRecoveryPass(reason = 'startup') {
         hasUnfinishedWorkerJobs = true;
       }
 
-      // Crash-only normalization: any orphaned downloading/muxing job transitions cleanly to paused
+      // Crash-only normalization: any orphaned downloading/muxing/waiting job transitions cleanly to paused
       await updateJob(job.id, {
         status: 'paused',
+        state: 'paused',
         speedBps: 0,
         eta: 0,
         recovered: true,
         error: reason === 'host_respawn' ? 'Engine host restarted — resume to continue' : ''
       });
-    } else if (job.status === 'paused' && job.engine === 'browser' && job.protocol !== 'direct') {
+    } else if (job.status === 'paused' && job.engine === 'browser') {
       hasUnfinishedWorkerJobs = true;
     }
   }
@@ -137,9 +135,6 @@ async function runRecoveryPass(reason = 'startup') {
   const updatedJobs = await listJobs();
   await syncGlobalDownloadBadge(updatedJobs);
 
-  if (hasActiveDirectJobs) {
-    ensureDirectDownloadPoller();
-  }
   if (hasUnfinishedWorkerJobs && reason !== 'host_respawn') {
     await ensureEngineHost().catch(() => {});
   }
@@ -272,7 +267,7 @@ if (chrome.notifications?.onClicked) {
 
 // ----- Save Processed Blob & Direct Download Poller -----
 
-async function saveProcessedBlob(jobId, { blobUrl, filename, sizeBytes }) {
+async function saveProcessedBlob(jobId, { blobUrl, filename, sizeBytes, expectedSize = null, stagedHandoff = false, restartReason = '' }) {
   try {
     const downloadId = await chrome.downloads.download({
       url: blobUrl,
@@ -284,17 +279,29 @@ async function saveProcessedBlob(jobId, { blobUrl, filename, sizeBytes }) {
       downloadId,
       filename,
       totalBytes: sizeBytes || 0,
+      expectedSize: expectedSize ?? sizeBytes ?? 0,
+      stagedHandoff: Boolean(stagedHandoff),
+      restartReason: restartReason || '',
       progress: 99,
+      state: 'handoff',
       status: 'downloading'
     });
     return { ok: true, downloadId };
   } catch (err) {
+    const reason = err?.message || 'Failed to save file';
     await updateJob(jobId, {
       status: 'error',
-      error: err?.message || 'Failed to save file'
+      state: 'failed',
+      errorCode: 'handoff_failed',
+      error: reason
     });
+    if (stagedHandoff) {
+      sendToEngineHost({ action: 'HANDOFF_FAILED', jobId, reason }).catch(() => {});
+    } else {
+      revokeWorkerBlob(jobId);
+    }
     await clearHeaderRules(jobId);
-    return { ok: false, error: err?.message };
+    return { ok: false, error: reason };
   }
 }
 
@@ -551,34 +558,20 @@ async function runBrowserDownloadJob(jobId, { media, format, filename, settings 
   const targetUrls = [format.url, format.audioUrl, media.sourceUrl].filter(Boolean);
   await registerHeaderRules(jobId, targetUrls, media.headers || {});
 
-  const isDirect = format.protocol === 'direct' && !format.audioUrl;
-  if (isDirect) {
-    try {
-      const downloadId = await chrome.downloads.download({
-        url: format.url,
-        filename,
-        saveAs: false,
-        conflictAction: 'uniquify'
-      });
-      await updateJob(jobId, { downloadId, engine: 'browser', status: 'downloading', error: '' });
-      ensureDirectDownloadPoller();
-    } catch (err) {
-      await clearHeaderRules(jobId);
-      await updateJob(jobId, { status: 'error', error: err?.message || 'Download failed to start' });
-    }
-    return { success: true, jobId, engine: 'browser' };
-  }
-
-  // Browser-mode HLS / Split / MP3 -> Dedicated Engine Worker inside Chrome Offscreen or Firefox Manager Tab
+  // All browser-mode downloads (direct Range chunks, HLS, split, MP3) run inside the dedicated Engine Worker
   try {
     await sendToEngineHost(
       {
         action: 'START_ENGINE_JOB',
         jobId,
         filename,
+        title: media.title || filename,
+        host: media.host || '',
+        pageUrl: media.sourceUrl || '',
         format,
         headers: media.headers || {},
-        threads: settings.threads || 8
+        threads: settings.threads || 4,
+        speedLimitBps: settings.speedLimitBps || 0
       },
       {
         ensureAlive: true,
@@ -588,7 +581,12 @@ async function runBrowserDownloadJob(jobId, { media, format, filename, settings 
     return { success: true, jobId, engine: 'browser' };
   } catch (err) {
     await clearHeaderRules(jobId);
-    await updateJob(jobId, { status: 'error', error: err?.message || 'Engine host failed to start' });
+    await updateJob(jobId, {
+      status: 'error',
+      state: 'failed',
+      errorCode: 'handoff_failed',
+      error: err?.message || 'Engine host failed to start'
+    });
     return { success: false, error: err?.message };
   }
 }
@@ -649,29 +647,71 @@ chrome.downloads.onChanged.addListener(async (delta) => {
 
   if (delta.state?.current === 'complete') {
     const [dlItem] = await chrome.downloads.search({ id: delta.id });
-    const sizeBytes = dlItem?.fileSize > 0 ? dlItem.fileSize : job.totalBytes || job.downloadedBytes;
+    const expectedSize = job.expectedSize || job.totalBytes || 0;
+    const actualSize = dlItem?.fileSize > 0 ? dlItem.fileSize : (job.totalBytes || job.downloadedBytes || 0);
+    const existsOk = dlItem ? dlItem.exists !== false : true;
+    const sizeOk = !job.stagedHandoff || !expectedSize || actualSize === expectedSize;
+
+    if (!existsOk || !sizeOk) {
+      const reason = !existsOk
+        ? 'Final file missing after browser handoff (staged data preserved)'
+        : `Final file size mismatch (${actualSize} vs ${expectedSize} bytes; staged data preserved)`;
+      await updateJob(job.id, {
+        status: 'error',
+        state: 'failed',
+        errorCode: !existsOk ? 'final_file_missing' : 'handoff_failed',
+        speedBps: 0,
+        eta: 0,
+        error: reason
+      });
+      if (job.stagedHandoff) {
+        sendToEngineHost({ action: 'HANDOFF_FAILED', jobId: job.id, reason }).catch(() => {});
+      } else {
+        revokeWorkerBlob(job.id);
+      }
+      await clearHeaderRules(job.id);
+      flashBadge('!', '#DC2626');
+      return;
+    }
+
     const completed = await updateJob(job.id, {
       status: 'completed',
+      state: 'done',
       progress: 100,
       speedBps: 0,
       eta: 0,
-      totalBytes: sizeBytes
+      totalBytes: actualSize
     });
     await clearHeaderRules(job.id);
+    if (job.stagedHandoff) {
+      sendToEngineHost({ action: 'CONFIRM_HANDOFF_COMPLETE', jobId: job.id, finalSizeBytes: actualSize }).catch(() => {});
+    } else {
+      revokeWorkerBlob(job.id);
+    }
     if (completed) {
       await addHistoryEntry(completed);
       flashBadge('✓', '#16A34A');
-      const sz = formatBytes(sizeBytes);
+      const sz = formatBytes(actualSize);
       sendNotification('Download complete', `${completed.filename}${sz ? ` (${sz})` : ''}`, { downloadId: delta.id });
     }
-    revokeWorkerBlob(job.id);
   } else if (delta.state?.current === 'interrupted') {
     const err = delta.error?.current || 'Download interrupted';
-    await updateJob(job.id, { status: 'error', speedBps: 0, eta: 0, error: err });
+    await updateJob(job.id, {
+      status: 'error',
+      state: 'failed',
+      errorCode: 'handoff_failed',
+      speedBps: 0,
+      eta: 0,
+      error: err
+    });
     await clearHeaderRules(job.id);
     flashBadge('!', '#DC2626');
     sendNotification('Download failed', `${job.filename}: ${err}`);
-    revokeWorkerBlob(job.id);
+    if (job.stagedHandoff) {
+      sendToEngineHost({ action: 'HANDOFF_FAILED', jobId: job.id, reason: err }).catch(() => {});
+    } else {
+      revokeWorkerBlob(job.id);
+    }
   }
 });
 
@@ -919,12 +959,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (job) {
           if (job.engine === 'native') {
             await pauseNativeDownload(job.id);
-          } else if (job.protocol === 'direct' && job.downloadId) {
-            await chrome.downloads.pause(job.downloadId).catch(() => {});
           } else {
             sendToEngineHost({ action: 'PAUSE_ENGINE_JOB', jobId: job.id }).catch(() => {});
           }
-          await updateJob(job.id, { status: 'paused', speedBps: 0, eta: 0, error: '' });
+          await updateJob(job.id, { status: 'paused', state: 'paused', speedBps: 0, eta: 0, error: '' });
         }
         sendResponse({ ok: true });
         return;
@@ -959,20 +997,41 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               )
             );
             if (resumed) {
-              await updateJob(job.id, { status: 'downloading', error: '' });
+              await updateJob(job.id, { status: 'downloading', state: 'downloading', error: '' });
             } else {
-              await updateJob(job.id, { status: 'error', error: 'Companion offline — cannot resume' });
+              await updateJob(job.id, { status: 'error', state: 'failed', error: 'Companion offline — cannot resume' });
             }
           } else {
-            if (job.protocol === 'direct' && job.downloadId) {
-              await chrome.downloads.resume(job.downloadId).catch(() => {});
-              ensureDirectDownloadPoller();
-            } else {
-              sendToEngineHost({ action: 'RESUME_ENGINE_JOB', jobId: job.id }).catch(() => {});
-            }
-            await updateJob(job.id, { status: 'downloading', error: '' });
+            const settings = await getSettings();
+            const targetUrls = [job.format?.url, job.format?.audioUrl, job.sourceUrl].filter(Boolean);
+            await registerHeaderRules(job.id, targetUrls, job.headers || {});
+            await updateJob(job.id, { status: 'downloading', state: 'downloading', error: '' });
+            await sendToEngineHost(
+              {
+                action: 'RESUME_ENGINE_JOB',
+                jobId: job.id,
+                newUrl: msg.newUrl || undefined,
+                threads: settings.threads || 4
+              },
+              {
+                ensureAlive: true,
+                onRespawn: () => runRecoveryPass('host_respawn')
+              }
+            ).catch((err) => {
+              updateJob(job.id, { status: 'error', state: 'failed', error: err?.message || 'Resume failed' }).catch(() => {});
+            });
           }
         }
+        sendResponse({ ok: true });
+        return;
+      }
+
+      case 'SET_SPEED_LIMIT': {
+        await sendToEngineHost({
+          action: 'SET_SPEED_LIMIT',
+          jobId: msg.jobId || '',
+          bytesPerSec: Number(msg.bytesPerSec) || 0
+        }).catch(() => {});
         sendResponse({ ok: true });
         return;
       }
@@ -1081,8 +1140,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case 'OFFSCREEN_PROGRESS': {
         await updateJob(msg.jobId, {
           status: msg.status || 'downloading',
+          ...(msg.state ? { state: msg.state } : {}),
+          ...(msg.resumable !== undefined ? { resumable: Boolean(msg.resumable) } : {}),
+          ...(msg.errorCode !== undefined ? { errorCode: msg.errorCode } : {}),
+          ...(msg.error !== undefined ? { error: msg.error } : {}),
+          ...(msg.restartReason ? { restartReason: msg.restartReason } : {}),
           progress: msg.progress ?? 0,
           speedBps: msg.speedBps ?? 0,
+          eta: msg.eta ?? 0,
           downloadedBytes: msg.downloadedBytes ?? 0,
           totalBytes: msg.totalBytes ?? 0,
           segmentsDone: msg.segmentsDone ?? 0,
@@ -1096,7 +1161,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const res = await saveProcessedBlob(msg.jobId, {
           blobUrl: msg.blobUrl,
           filename: msg.filename,
-          sizeBytes: msg.sizeBytes
+          sizeBytes: msg.sizeBytes,
+          expectedSize: msg.expectedSize,
+          stagedHandoff: msg.stagedHandoff,
+          restartReason: msg.restartReason
         });
         sendResponse(res);
         return;
@@ -1105,6 +1173,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case 'OFFSCREEN_ERROR': {
         await updateJob(msg.jobId, {
           status: 'error',
+          state: msg.state || 'failed',
+          errorCode: msg.errorCode || '',
           speedBps: 0,
           eta: 0,
           error: msg.error || 'Download failed'

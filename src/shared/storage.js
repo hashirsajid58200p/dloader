@@ -19,6 +19,11 @@ import { DEFAULT_SETTINGS, createId } from './schema.js';
  * @property {string} protocol
  * @property {'native' | 'browser'} engine
  * @property {string} status
+ * @property {string} [state]
+ * @property {boolean} [resumable]
+ * @property {boolean} [stagedHandoff]
+ * @property {number | null} [expectedSize]
+ * @property {string} [restartReason]
  * @property {number} progress
  * @property {number} speedBps
  * @property {number} eta

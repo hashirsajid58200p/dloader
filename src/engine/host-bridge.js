@@ -73,7 +73,10 @@ export function initEngineHostBridge({ hostKind }) {
           jobId: msg.jobId,
           blobUrl,
           filename: msg.filename,
-          sizeBytes: msg.sizeBytes
+          sizeBytes: msg.sizeBytes,
+          expectedSize: msg.expectedSize ?? msg.sizeBytes,
+          stagedHandoff: Boolean(msg.stagedHandoff),
+          restartReason: msg.restartReason || ''
         }).catch(() => {});
         return;
       }
@@ -83,6 +86,8 @@ export function initEngineHostBridge({ hostKind }) {
         chrome.runtime.sendMessage({
           action: 'OFFSCREEN_ERROR',
           jobId: msg.jobId,
+          state: msg.state || 'failed',
+          errorCode: msg.errorCode || '',
           error: msg.error || 'Download failed'
         }).catch(() => {});
       }
@@ -166,8 +171,14 @@ export function initEngineHostBridge({ hostKind }) {
           cmd: 'START_JOB',
           jobId: msg.jobId,
           filename: msg.filename,
+          title: msg.title,
+          host: msg.host,
+          pageUrl: msg.pageUrl,
           format: msg.format,
+          headers: msg.headers,
           threads: msg.threads,
+          speedLimitBps: msg.speedLimitBps,
+          chunkSize: msg.chunkSize,
           mediabunnyWorkerUrl
         });
         sendResponse({ ok: true, hostId });
@@ -175,13 +186,51 @@ export function initEngineHostBridge({ hostKind }) {
 
       case 'PAUSE_ENGINE_JOB':
       case 'PAUSE_OFFSCREEN_JOB':
+        activeJobIds.delete(msg.jobId);
         worker?.postMessage({ cmd: 'PAUSE_JOB', jobId: msg.jobId });
         sendResponse({ ok: true });
         return true;
 
       case 'RESUME_ENGINE_JOB':
       case 'RESUME_OFFSCREEN_JOB':
-        worker?.postMessage({ cmd: 'RESUME_JOB', jobId: msg.jobId });
+        if (!worker || !workerAlive) spawnWorker();
+        activeJobIds.add(msg.jobId);
+        worker?.postMessage({
+          cmd: 'RESUME_JOB',
+          jobId: msg.jobId,
+          newUrl: msg.newUrl,
+          threads: msg.threads,
+          speedLimitBps: msg.speedLimitBps
+        });
+        sendResponse({ ok: true });
+        return true;
+
+      case 'CONFIRM_HANDOFF_COMPLETE':
+        worker?.postMessage({
+          cmd: 'CONFIRM_HANDOFF_COMPLETE',
+          jobId: msg.jobId,
+          finalSizeBytes: msg.finalSizeBytes
+        });
+        revokeBlob(msg.jobId);
+        sendResponse({ ok: true });
+        return true;
+
+      case 'HANDOFF_FAILED':
+        worker?.postMessage({
+          cmd: 'HANDOFF_FAILED',
+          jobId: msg.jobId,
+          reason: msg.reason
+        });
+        revokeBlob(msg.jobId);
+        sendResponse({ ok: true });
+        return true;
+
+      case 'SET_SPEED_LIMIT':
+        worker?.postMessage({
+          cmd: 'SET_SPEED_LIMIT',
+          jobId: msg.jobId || '',
+          bytesPerSec: msg.bytesPerSec || 0
+        });
         sendResponse({ ok: true });
         return true;
 
