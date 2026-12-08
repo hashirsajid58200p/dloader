@@ -92,8 +92,8 @@ npm install
 npm run build
 ```
 
-- **Chrome / Brave / Edge:** Open `chrome://extensions` → enable **Developer mode** → **Load unpacked** → select the repository root folder.
-- **Firefox / Flatpak Firefox:** Open `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on** → select the generated `dloader-0.1.0-firefox.zip` (or extract and load its `manifest.json`).
+- **Chrome / Brave / Edge:** Open `chrome://extensions` → enable **Developer mode** → **Load unpacked** → select `dist/chrome/`.
+- **Firefox / Flatpak Firefox:** Open `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on** → select the generated `dist/dloader-0.1.0-firefox.zip` (override output path via `DLOADER_FIREFOX_OUT=/path/to/out.zip`).
 
 ### 2. Install the Native Companion (Recommended for YouTube 4K &amp; Full Speed)
 

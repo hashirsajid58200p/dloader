@@ -6,9 +6,7 @@ module.exports = {
   content: [
     './popup.html',
     './manager.html',
-    './src/**/*.js',
-    './popup.js',
-    './manager.js'
+    './src/**/*.js'
   ],
   theme: {
     extend: {
