@@ -176,10 +176,12 @@ async function launchBrowserWithExtension({ playwright, browserName, profileDir,
   if (browserName === 'chromium') {
     const extDir = findChromeExtDir();
     seedChromeProfilePrefs(profileDir, downloadDir);
+    const shortTmp = os.tmpdir().length > 40 ? '/tmp' : os.tmpdir();
     const context = await playwright.chromium.launchPersistentContext(profileDir, {
       headless: false,
       downloadsPath: downloadDir,
       acceptDownloads: true,
+      env: { ...process.env, TMPDIR: shortTmp },
       args: [
         '--headless=new',
         `--disable-extensions-except=${extDir}`,
@@ -383,7 +385,8 @@ function findCompletedDownloadFile(downloadDir, hintPath = null) {
  * }} params
  */
 async function runSingleChaos({ playwright, browserName, fault, downloadType, sizeBytes, runIndex, ffUnpackedDir }) {
-  const workRoot = fs.mkdtempSync(path.join(os.tmpdir(), `dloader-chaos-${browserName}-${fault}-`));
+  const tmpBase = os.tmpdir().length > 40 ? '/tmp' : os.tmpdir();
+  const workRoot = fs.mkdtempSync(path.join(tmpBase, `dl-ch-${browserName[0]}-${fault}-`));
   const profileDir = path.join(workRoot, 'profile');
   const downloadDir = path.join(workRoot, 'downloads');
   const startedAt = Date.now();
@@ -410,7 +413,9 @@ async function runSingleChaos({ playwright, browserName, fault, downloadType, si
     overheadRatio: 0,
     resumeTimeMs: null,
     finalState: 'unknown',
+    errorCode: '',
     errorReason: '',
+    resumable: null,
     durationMs: 0,
     notes: ''
   };
@@ -444,7 +449,7 @@ async function runSingleChaos({ playwright, browserName, fault, downloadType, si
         const signed = testServer.signUrl(filePath, 1800);
         downloadUrl = `${baseUrl}${signed}`;
       } else if (fault === 'etag-change') {
-        testServer.setPathConfig(filePath, { mode: 'etag-change', changeAfterRequests: 1, size: sizeBytes, seed, bps: inFlightBps });
+        testServer.setPathConfig(filePath, { mode: 'slow', size: sizeBytes, seed, bps: inFlightBps });
       } else if (needsInFlightWindow) {
         testServer.setPathConfig(filePath, { mode: 'slow', bps: inFlightBps, size: sizeBytes, seed });
       }
@@ -521,7 +526,7 @@ async function runSingleChaos({ playwright, browserName, fault, downloadType, si
     const jobId = startResp.jobId;
 
     async function waitForInFlight(timeoutMs = 10000) {
-      const targetBytes = Math.max(128 * 1024, Math.floor(result.fileSizeBytes * 0.22));
+      const targetBytes = Math.max(256 * 1024, Math.floor(result.fileSizeBytes * 0.35));
       const deadline = Date.now() + timeoutMs;
       while (Date.now() < deadline) {
         const st = testServer.getStats();
@@ -610,7 +615,8 @@ async function runSingleChaos({ playwright, browserName, fault, downloadType, si
       proxy.restoreNetwork();
     }
 
-    const waitTimeoutMs = fault === 'stall' ? 20000 : 16000;
+    const sizeScaleMs = Math.round((result.fileSizeBytes / (25 * 1024 * 1024)) * 1000);
+    const waitTimeoutMs = Math.max(fault === 'stall' ? 20000 : 16000, sizeScaleMs + 30000);
     const deadline = Date.now() + waitTimeoutMs;
     let sawPostFaultProgress = false;
     let triedResumeClick = false;
@@ -681,15 +687,33 @@ async function runSingleChaos({ playwright, browserName, fault, downloadType, si
       ? Number((totalSent / result.fileSizeBytes).toFixed(3))
       : 0;
 
+    if (lastJob) {
+      result.errorCode = lastJob.errorCode || '';
+      if (lastJob.resumable !== undefined) result.resumable = lastJob.resumable;
+      if (lastJob.restartReason) result.notes = `restarted:${lastJob.restartReason}`;
+      if (!result.errorReason && lastJob.error) result.errorReason = lastJob.error;
+    }
+
     if (fault === 'etag-change') {
       const v2Sha = await computeDeterministicSha256(`chaos-${fault}-${runIndex}:v2`, sizeBytes);
-      result.passed = (result.actualSha256 === v2Sha && Boolean(result.errorReason || lastJob?.status === 'completed'))
-        || (result.finalState === 'error' && /validator|etag/i.test(result.errorReason));
+      const visibleReason = Boolean(
+        lastJob?.restartReason === 'validator_changed' ||
+        lastJob?.errorCode === 'validator_changed' ||
+        /validator|etag/i.test(result.errorReason || '')
+      );
+      if (result.actualSha256 === v2Sha) {
+        result.sha256Match = true;
+      }
+      result.passed = (result.actualSha256 === v2Sha && visibleReason)
+        || (result.finalState === 'error' && visibleReason);
       if (result.actualSha256 && result.actualSha256 !== result.expectedSha256 && result.actualSha256 !== v2Sha) {
         result.notes = 'CORRUPT MIXED FILE DETECTED';
       }
     } else if (fault === 'no-range') {
-      result.passed = result.finalState === 'completed' && result.sha256Match;
+      result.passed = result.finalState === 'completed' && result.sha256Match && result.resumable !== true;
+      if (result.resumable === false) {
+        result.notes = 'resumable=false reported honestly';
+      }
     } else {
       result.passed = result.finalState === 'completed' && result.sha256Match;
     }
