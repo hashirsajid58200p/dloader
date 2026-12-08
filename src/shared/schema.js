@@ -4,6 +4,7 @@ export const DEFAULT_SETTINGS = {
   themeMode: 'dark',
   inlineButton: true,
   skipAdVideos: true,
+  companion_enabled: false,
   proxyUrl: '',
   threads: 8,
   minSizeBytes: 512 * 1024 // 512 KB default to skip tiny ads & previews

@@ -206,7 +206,7 @@ function parseIsoDuration(iso) {
   if (!iso) return 0;
   const m = /PT(?:(\d+)H)?(?:(\d+)M)?(?:([\d.]+)S)?/i.exec(iso);
   if (!m) return 0;
-  return (parseFloat(m[1] || 0) * 3600) + (parseFloat(m[2] || 0) * 60) + parseFloat(m[3] || 0);
+  return (parseFloat(m[1] || '0') * 3600) + (parseFloat(m[2] || '0') * 60) + parseFloat(m[3] || '0');
 }
 
 /**

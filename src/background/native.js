@@ -2,10 +2,11 @@
 // Transport 1 (Primary): Localhost HTTP Daemon (127.0.0.1:47921) — works on Flatpak Firefox, Snap, Chrome, Edge!
 // Transport 2 (Fallback): Chrome/Firefox Native Messaging (com.dloader.host)
 
+import { COMPANION_DAEMON_URL, NATIVE_HOST_NAME, STORAGE_KEYS } from '../shared/constants.js';
 import { createId } from '../shared/schema.js';
 
-const HOST_NAME = 'com.dloader.host';
-const DAEMON_URL = 'http://127.0.0.1:47921';
+const HOST_NAME = NATIVE_HOST_NAME;
+const DAEMON_URL = COMPANION_DAEMON_URL;
 
 let port = null;
 let pollTimer = null;
@@ -190,7 +191,7 @@ export async function pingNativeHost(force = false) {
       aria2c: Boolean(httpPing.aria2c),
       downloadDir: httpPing.downloadDir || ''
     };
-    await chrome.storage.session.set({ dloader_native_status: statusCache }).catch(() => {});
+    await chrome.storage.session.set({ [STORAGE_KEYS.NATIVE_STATUS]: statusCache }).catch(() => {});
     return statusCache;
   }
 
@@ -205,7 +206,7 @@ export async function pingNativeHost(force = false) {
     aria2c: Boolean(stdioPing?.aria2c),
     downloadDir: stdioPing?.downloadDir || ''
   };
-  await chrome.storage.session.set({ dloader_native_status: statusCache }).catch(() => {});
+  await chrome.storage.session.set({ [STORAGE_KEYS.NATIVE_STATUS]: statusCache }).catch(() => {});
   return statusCache;
 }
 

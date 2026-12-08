@@ -1,5 +1,6 @@
 // Non-blocking chrome.webRequest media sniffer + per-tab session store
 
+import { LIMITS, STORAGE_KEYS } from '../shared/constants.js';
 import {
   DEFAULT_SETTINGS,
   createId,
@@ -11,6 +12,7 @@ import {
   resolutionToLabel,
   stripByteRangeParams
 } from '../shared/schema.js';
+import { getSettings as readSettings, listJobs, withStorageLock } from '../shared/storage.js';
 import { parseDashManifest, parseHlsManifest } from './parsers.js';
 import { clearHeaderRules, registerHeaderRules } from './dnr.js';
 import { extractYoutubeVideoId, fetchFullYoutubeMedia, isYoutubeUrl } from './youtube.js';
@@ -29,16 +31,19 @@ function rememberRequestHeaders(requestId, headersObj) {
 }
 
 export function tabMediaKey(tabId) {
-  return `tab_media_${tabId}`;
+  return `${STORAGE_KEYS.TAB_MEDIA_PREFIX}${tabId}`;
 }
 
 export function tabMetaKey(tabId) {
-  return `tab_meta_${tabId}`;
+  return `${STORAGE_KEYS.TAB_META_PREFIX}${tabId}`;
+}
+
+export function tabExtractedKey(tabId) {
+  return `${STORAGE_KEYS.TAB_EXTRACTED_PREFIX}${tabId}`;
 }
 
 export async function getSettings() {
-  const { dloader_settings } = await chrome.storage.local.get('dloader_settings');
-  return { ...DEFAULT_SETTINGS, ...(dloader_settings || {}) };
+  return await readSettings();
 }
 
 export async function getTabMedia(tabId) {
@@ -64,63 +69,72 @@ export async function getTabMeta(tabId) {
 
 export async function setTabMeta(tabId, patch) {
   if (tabId == null || tabId < 0) return;
-  const prev = await getTabMeta(tabId);
-  const merged = { ...prev, ...patch };
-  await chrome.storage.session.set({ [tabMetaKey(tabId)]: merged });
+  await withStorageLock(`tab:${tabId}`, async () => {
+    const prev = await getTabMeta(tabId);
+    const merged = { ...prev, ...patch };
+    await chrome.storage.session.set({ [tabMetaKey(tabId)]: merged });
 
-  // Propagate improved page title/thumbnail/subtitles onto existing media items in this tab
-  const items = await getTabMedia(tabId);
-  if (items.length > 0) {
-    let changed = false;
-    const updated = items.map((item) => {
-      const next = { ...item };
-      const isBareHostTitle = !next.title || next.title === 'Video' || next.title === next.host || /^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(next.title.trim());
-      if (isBareHostTitle && merged.title && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(merged.title.trim())) {
-        next.title = merged.title;
-        changed = true;
-      }
-      if (!next.thumbnail && merged.thumbnail) {
-        next.thumbnail = merged.thumbnail;
-        changed = true;
-      }
-      if (!next.duration && merged.duration) {
-        next.duration = merged.duration;
-        changed = true;
-      }
-      if (merged.isDrm && !next.isDrm) {
-        next.isDrm = true;
-        changed = true;
-      }
-      if (Array.isArray(merged.subtitles) && merged.subtitles.length > 0) {
-        const existing = next.subtitles || [];
-        const combined = [...existing];
-        for (const sub of merged.subtitles) {
-          if (!combined.some((s) => s.url === sub.url)) {
-            combined.push(sub);
-            changed = true;
-          }
+    // Propagate improved page title/thumbnail/subtitles onto existing media items in this tab
+    const items = await getTabMedia(tabId);
+    if (items.length > 0) {
+      let changed = false;
+      const updated = items.map((item) => {
+        const next = { ...item };
+        const isBareHostTitle = !next.title || next.title === 'Video' || next.title === next.host || /^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(next.title.trim());
+        if (isBareHostTitle && merged.title && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(merged.title.trim())) {
+          next.title = merged.title;
+          changed = true;
         }
-        next.subtitles = combined;
+        if (!next.thumbnail && merged.thumbnail) {
+          next.thumbnail = merged.thumbnail;
+          changed = true;
+        }
+        if (!next.duration && merged.duration) {
+          next.duration = merged.duration;
+          changed = true;
+        }
+        if (merged.isDrm && !next.isDrm) {
+          next.isDrm = true;
+          changed = true;
+        }
+        if (Array.isArray(merged.subtitles) && merged.subtitles.length > 0) {
+          const existing = next.subtitles || [];
+          const combined = [...existing];
+          for (const sub of merged.subtitles) {
+            if (!combined.some((s) => s.url === sub.url)) {
+              combined.push(sub);
+              changed = true;
+            }
+          }
+          next.subtitles = combined;
+        }
+        return next;
+      });
+      if (changed) {
+        await setTabMedia(tabId, updated);
       }
-      return next;
-    });
-    if (changed) {
-      await setTabMedia(tabId, updated);
     }
-  }
+  });
 }
 
 export async function clearTabMedia(tabId) {
   if (tabId == null || tabId < 0) return;
-  await chrome.storage.session.remove([tabMediaKey(tabId), tabMetaKey(tabId)]);
-  await updateTabBadge(tabId, 0);
+  await withStorageLock(`tab:${tabId}`, async () => {
+    await chrome.storage.session.remove([
+      tabMediaKey(tabId),
+      tabMetaKey(tabId),
+      tabExtractedKey(tabId),
+      `${STORAGE_KEYS.SPLIT_YT_PREFIX}${tabId}`,
+      `${STORAGE_KEYS.SPLIT_META_PREFIX}${tabId}`
+    ]);
+    await updateTabBadge(tabId, 0);
+  });
 }
 
 export async function updateTabBadge(tabId, count) {
   try {
     // Don't overwrite an active global download progress badge
-    const res = await chrome.storage.session.get('dloader_queue');
-    const jobs = Array.isArray(res.dloader_queue) ? res.dloader_queue : [];
+    const jobs = await listJobs();
     const hasActive = jobs.some((j) => j.status === 'downloading' || j.status === 'muxing');
     if (hasActive) return;
 
@@ -260,7 +274,7 @@ export function mergeMediaList(items, enriched) {
       ...enriched,
       formats: pruneAndSortFormats(enriched.formats)
     });
-    if (workingItems.length > 10) workingItems.length = 10;
+    if (workingItems.length > LIMITS.MAX_TAB_MEDIA) workingItems.length = LIMITS.MAX_TAB_MEDIA;
   }
 
   // Always keep the richest multi-quality card first (so floating mascot gets best formats)
@@ -278,77 +292,79 @@ export function mergeMediaList(items, enriched) {
  */
 export async function upsertTabMedia(tabId, incoming) {
   if (tabId == null || tabId < 0 || !incoming) return;
-  const meta = await getTabMeta(tabId);
-  const items = await getTabMedia(tabId);
+  await withStorageLock(`tab:${tabId}`, async () => {
+    const meta = await getTabMeta(tabId);
+    const items = await getTabMedia(tabId);
 
-  const enriched = {
-    id: incoming.id || createId('med'),
-    dedupKey: incoming.dedupKey || normalizeDedupKey(incoming.sourceUrl || '', incoming.protocol || 'direct'),
-    sourceUrl: incoming.sourceUrl || '',
-    host: incoming.host || getHostname(incoming.sourceUrl || meta.pageUrl || ''),
-    title: incoming.title || meta.title || getHostname(meta.pageUrl || incoming.sourceUrl || '') || 'Video',
-    thumbnail: incoming.thumbnail || meta.thumbnail || '',
-    duration: incoming.duration || meta.duration || 0,
-    protocol: incoming.protocol || 'direct',
-    isDrm: Boolean(incoming.isDrm || meta.isDrm),
-    headers: incoming.headers || {},
-    formats: Array.isArray(incoming.formats) ? incoming.formats : [],
-    subtitles: Array.isArray(incoming.subtitles) ? incoming.subtitles : (meta.subtitles || []),
-    detectedAt: Date.now()
-  };
+    const enriched = {
+      id: incoming.id || createId('med'),
+      dedupKey: incoming.dedupKey || normalizeDedupKey(incoming.sourceUrl || '', incoming.protocol || 'direct'),
+      sourceUrl: incoming.sourceUrl || '',
+      host: incoming.host || getHostname(incoming.sourceUrl || meta.pageUrl || ''),
+      title: incoming.title || meta.title || getHostname(meta.pageUrl || incoming.sourceUrl || '') || 'Video',
+      thumbnail: incoming.thumbnail || meta.thumbnail || '',
+      duration: incoming.duration || meta.duration || 0,
+      protocol: incoming.protocol || 'direct',
+      isDrm: Boolean(incoming.isDrm || meta.isDrm),
+      headers: incoming.headers || {},
+      formats: Array.isArray(incoming.formats) ? incoming.formats : [],
+      subtitles: Array.isArray(incoming.subtitles) ? incoming.subtitles : (meta.subtitles || []),
+      detectedAt: Date.now()
+    };
 
-  if (enriched.formats.length === 0 && !enriched.isDrm) return;
+    if (enriched.formats.length === 0 && !enriched.isDrm) return;
 
-  // On YouTube tabs, strictly gate to open /watch or /shorts videoId only (never homepage/hover previews)
-  let currentTabUrl = meta.pageUrl || '';
-  if (!currentTabUrl) {
-    try {
-      const tab = await chrome.tabs.get(tabId);
-      currentTabUrl = tab?.url || '';
-    } catch {
-      // ignore
+    // On YouTube tabs, strictly gate to open /watch or /shorts videoId only (never homepage/hover previews)
+    let currentTabUrl = meta.pageUrl || '';
+    if (!currentTabUrl) {
+      try {
+        const tab = await chrome.tabs.get(tabId);
+        currentTabUrl = tab?.url || '';
+      } catch {
+        // ignore
+      }
     }
-  }
-  if (isYoutubeUrl(currentTabUrl)) {
-    const activeVid = extractYoutubeVideoId(currentTabUrl);
-    if (!activeVid) return;
-    if (
-      (enriched.dedupKey.startsWith('youtube_') && enriched.dedupKey !== `youtube_${activeVid}`) ||
-      (enriched.dedupKey.startsWith('native_') && !enriched.dedupKey.includes(activeVid))
-    ) {
-      return;
+    if (isYoutubeUrl(currentTabUrl)) {
+      const activeVid = extractYoutubeVideoId(currentTabUrl);
+      if (!activeVid) return;
+      if (
+        (enriched.dedupKey.startsWith('youtube_') && enriched.dedupKey !== `youtube_${activeVid}`) ||
+        (enriched.dedupKey.startsWith('native_') && !enriched.dedupKey.includes(activeVid))
+      ) {
+        return;
+      }
     }
-  }
 
-  // Ensure direct/split/HLS videos also expose an MP3 audio option if not already provided
-  if (!enriched.isDrm && !enriched.formats.some((f) => f.protocol === 'mp3' || f.protocol === 'native_mp3')) {
-    const audioCandidate =
-      enriched.formats.find((f) => f.hasVideo === false && f.protocol === 'direct') ||
-      enriched.formats.find((f) => f.audioUrl && f.protocol === 'split') ||
-      enriched.formats.find((f) => (f.protocol === 'direct' || f.protocol === 'hls') && f.url);
-    const mp3Src = audioCandidate?.audioUrl || audioCandidate?.url;
-    if (mp3Src) {
-      enriched.formats.push({
-        id: createId('fmt'),
-        url: mp3Src,
-        audioUrl: null,
-        height: 0,
-        bandwidth: 192000,
-        mp3Bitrate: 192000,
-        codec: 'MP3',
-        tier: 'Audio',
-        label: 'MP3 · 192k',
-        ext: 'mp3',
-        protocol: 'mp3',
-        hasVideo: false,
-        hasAudio: true,
-        sizeBytes: 0
-      });
+    // Ensure direct/split/HLS videos also expose an MP3 audio option if not already provided
+    if (!enriched.isDrm && !enriched.formats.some((f) => f.protocol === 'mp3' || f.protocol === 'native_mp3')) {
+      const audioCandidate =
+        enriched.formats.find((f) => f.hasVideo === false && f.protocol === 'direct') ||
+        enriched.formats.find((f) => f.audioUrl && f.protocol === 'split') ||
+        enriched.formats.find((f) => (f.protocol === 'direct' || f.protocol === 'hls') && f.url);
+      const mp3Src = audioCandidate?.audioUrl || audioCandidate?.url;
+      if (mp3Src) {
+        enriched.formats.push({
+          id: createId('fmt'),
+          url: mp3Src,
+          audioUrl: null,
+          height: 0,
+          bandwidth: 192000,
+          mp3Bitrate: 192000,
+          codec: 'MP3',
+          tier: 'Audio',
+          label: 'MP3 · 192k',
+          ext: 'mp3',
+          protocol: 'mp3',
+          hasVideo: false,
+          hasAudio: true,
+          sizeBytes: 0
+        });
+      }
     }
-  }
 
-  const workingItems = mergeMediaList(items, enriched);
-  await setTabMedia(tabId, workingItems);
+    const workingItems = mergeMediaList(items, enriched);
+    await setTabMedia(tabId, workingItems);
+  });
 }
 
 // Track split Meta (fbcdn/cdninstagram) & YouTube (googlevideo) video/audio pairs per tab
@@ -366,42 +382,48 @@ async function handleSplitPlatformStream(tabId, url, contentType, contentLength,
   if (!isAudio && !isVideo) return false;
 
   const pairKey = isYoutube
-    ? `split_yt_${tabId}`
-    : `split_meta_${tabId}`;
-  const res = await chrome.storage.session.get(pairKey);
-  const state = res[pairKey] || { videos: [], audios: [] };
+    ? `${STORAGE_KEYS.SPLIT_YT_PREFIX}${tabId}`
+    : `${STORAGE_KEYS.SPLIT_META_PREFIX}${tabId}`;
 
-  if (isAudio) {
-    if (!state.audios.some((a) => a.url === cleanUrl)) {
-      state.audios.unshift({
-        url: cleanUrl,
-        mime: mimeParam,
-        ext: mimeParam.includes('webm') ? 'webm' : 'm4a',
-        sizeBytes: contentLength || 0
-      });
-      if (state.audios.length > 4) state.audios.length = 4;
-    }
-  } else if (isVideo) {
-    // Ignore tiny initialization/preview fragments
-    if (contentLength > 0 && contentLength < 60 * 1024 && !url.includes('bytestart') && !url.includes('range=')) {
-      return true;
-    }
-    const itag = u.searchParams.get('itag') || '';
-    const height = inferHeightFromItagOrUrl(itag, url);
-    if (!state.videos.some((v) => v.url === cleanUrl)) {
-      state.videos.unshift({
-        url: cleanUrl,
-        mime: mimeParam,
-        height,
-        label: height ? resolutionToLabel(height) : 'HD',
-        ext: mimeParam.includes('webm') ? 'webm' : 'mp4',
-        sizeBytes: contentLength || 0
-      });
-      if (state.videos.length > 8) state.videos.length = 8;
-    }
-  }
+  const state = await withStorageLock(`split:${tabId}`, async () => {
+    const res = await chrome.storage.session.get(pairKey);
+    const cur = res[pairKey] || { videos: [], audios: [] };
 
-  await chrome.storage.session.set({ [pairKey]: state });
+    if (isAudio) {
+      if (!cur.audios.some((a) => a.url === cleanUrl)) {
+        cur.audios.unshift({
+          url: cleanUrl,
+          mime: mimeParam,
+          ext: mimeParam.includes('webm') ? 'webm' : 'm4a',
+          sizeBytes: contentLength || 0
+        });
+        if (cur.audios.length > 4) cur.audios.length = 4;
+      }
+    } else if (isVideo) {
+      // Ignore tiny initialization/preview fragments
+      if (contentLength > 0 && contentLength < 60 * 1024 && !url.includes('bytestart') && !url.includes('range=')) {
+        return null;
+      }
+      const itag = u.searchParams.get('itag') || '';
+      const height = inferHeightFromItagOrUrl(itag, url);
+      if (!cur.videos.some((v) => v.url === cleanUrl)) {
+        cur.videos.unshift({
+          url: cleanUrl,
+          mime: mimeParam,
+          height,
+          label: height ? resolutionToLabel(height) : 'HD',
+          ext: mimeParam.includes('webm') ? 'webm' : 'mp4',
+          sizeBytes: contentLength || 0
+        });
+        if (cur.videos.length > 8) cur.videos.length = 8;
+      }
+    }
+
+    await chrome.storage.session.set({ [pairKey]: cur });
+    return cur;
+  });
+
+  if (!state) return true;
 
   // Only surface once we have at least one video track (pair with latest audio track if present)
   if (state.videos.length > 0) {
@@ -660,7 +682,6 @@ export function initSniffer() {
   // Clear per-tab media when tab closes or navigates to a brand-new page URL
   chrome.tabs.onRemoved.addListener((tabId) => {
     clearTabMedia(tabId).catch(() => {});
-    chrome.storage.session.remove([`split_yt_${tabId}`, `split_meta_${tabId}`]).catch(() => {});
   });
 
   chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
@@ -668,14 +689,15 @@ export function initSniffer() {
       const meta = await getTabMeta(tabId);
       if (meta.pageUrl !== changeInfo.url) {
         await clearTabMedia(tabId);
-        await chrome.storage.session.remove([`split_yt_${tabId}`, `split_meta_${tabId}`]);
         await setTabMeta(tabId, { pageUrl: changeInfo.url });
 
-        // Prefer Native Companion (yt-dlp) for YouTube -> zero 403s & full 4K/MP3!
         const ytVid = extractYoutubeVideoId(changeInfo.url);
         if (ytVid) {
-          extractViaNative(changeInfo.url)
-            .then((nativeMedia) => nativeMedia || fetchFullYoutubeMedia(ytVid))
+          const settings = await getSettings();
+          const extractPromise = settings.companion_enabled
+            ? extractViaNative(changeInfo.url, {}, settings.proxyUrl || '').then((m) => m || fetchFullYoutubeMedia(ytVid))
+            : fetchFullYoutubeMedia(ytVid);
+          extractPromise
             .then((media) => {
               if (media) upsertTabMedia(tabId, media);
             })
