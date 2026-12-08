@@ -1,7 +1,8 @@
 // @ts-check
 // Dedicated Engine Worker (runs inside Chrome Offscreen Document and Firefox persistent Manager tab).
-// Phase 3 routes all direct files through the crash-only OPFS + IndexedDB RangeDownloadEngine;
-// HLS / split / MP3 stay on processor.js until Phase 4 moves them onto the same journal.
+// Phase 3+4 routes direct files through RangeDownloadEngine and HLS / DASH / Split streams through
+// SegmentDownloadEngine, both sharing one crash-only OPFS + IndexedDB DurableJobStore and a unified
+// live-adjustable TokenBucketLimiter. Legacy MP3 audio transcoding stays on processor.js.
 
 import {
   cancelProcessorJob,
@@ -10,15 +11,25 @@ import {
   runProcessorJob
 } from './processor.js';
 import { RangeDownloadEngine } from './range-engine.js';
+import { TokenBucketLimiter } from './rate-limiter.js';
+import { SegmentDownloadEngine } from './segment-engine.js';
 import { DurableJobStore } from '../storage/durable-store.js';
 
 const durableStore = new DurableJobStore();
-const rangeEngine = new RangeDownloadEngine({ durableStore });
+const sharedGlobalLimiter = new TokenBucketLimiter(0);
+const rangeEngine = new RangeDownloadEngine({
+  durableStore,
+  globalLimiter: sharedGlobalLimiter
+});
+const segmentEngine = new SegmentDownloadEngine({
+  durableStore,
+  globalLimiter: sharedGlobalLimiter
+});
 
 /** @type {Set<string>} */
 const runningLegacyJobIds = new Set();
 
-function makeRangeCallbacks() {
+function makeDurableCallbacks() {
   return {
     /**
      * @param {string} jobId
@@ -29,7 +40,14 @@ function makeRangeCallbacks() {
     },
     /**
      * @param {string} jobId
-     * @param {{ file: File, filename: string, sizeBytes: number, expectedSize: number | null, restartReason?: string }} payload
+     * @param {{
+     *   file: File,
+     *   filename: string,
+     *   sizeBytes: number,
+     *   expectedSize: number | null,
+     *   restartReason?: string,
+     *   fallbackWarning?: string
+     * }} payload
      */
     async onReadyForHandoff(jobId, payload) {
       self.postMessage({
@@ -40,7 +58,8 @@ function makeRangeCallbacks() {
         sizeBytes: payload.sizeBytes,
         expectedSize: payload.expectedSize,
         stagedHandoff: true,
-        restartReason: payload.restartReason || ''
+        restartReason: payload.restartReason || '',
+        fallbackWarning: payload.fallbackWarning || ''
       });
     },
     /**
@@ -57,6 +76,24 @@ function makeRangeCallbacks() {
       });
     }
   };
+}
+
+/**
+ * Resolve which durable engine owns `jobId` (checks active maps first, then persisted journal layout).
+ * @param {string} jobId
+ * @returns {Promise<'range' | 'segments' | 'none'>}
+ */
+async function resolveDurableEngineKind(jobId) {
+  if (segmentEngine.getActiveJobIds().includes(jobId)) return 'segments';
+  if (rangeEngine.getActiveJobIds().includes(jobId)) return 'range';
+  try {
+    const loaded = await durableStore.loadOrRecoverJob(jobId);
+    if (loaded.record?.layout === 'segments') return 'segments';
+    if (loaded.record?.layout === 'range') return 'range';
+  } catch {
+    // ignore
+  }
+  return 'none';
 }
 
 /**
@@ -134,7 +171,11 @@ self.onmessage = (event) => {
       self.postMessage({
         event: 'PONG',
         reqId: msg.reqId || null,
-        activeJobIds: [...rangeEngine.getActiveJobIds(), ...runningLegacyJobIds],
+        activeJobIds: [
+          ...rangeEngine.getActiveJobIds(),
+          ...segmentEngine.getActiveJobIds(),
+          ...runningLegacyJobIds
+        ],
         ts: Date.now()
       });
       return;
@@ -143,7 +184,10 @@ self.onmessage = (event) => {
       const jobId = String(msg.jobId || '');
       if (!jobId) return;
 
-      const isDirectRange = msg.format?.protocol === 'direct' && !msg.format?.audioUrl;
+      const protocol = String(msg.format?.protocol || 'direct');
+      const isDirectRange = protocol === 'direct' && !msg.format?.audioUrl;
+      const isSegmentDurable = protocol === 'hls' || protocol === 'dash' || protocol === 'split';
+
       if (isDirectRange) {
         rangeEngine.startJob(
           {
@@ -160,11 +204,35 @@ self.onmessage = (event) => {
             speedLimitBps: Number(msg.speedLimitBps) || 0,
             chunkSize: Number(msg.chunkSize) || 0
           },
-          makeRangeCallbacks()
+          makeDurableCallbacks()
         );
         return;
       }
 
+      if (isSegmentDurable) {
+        segmentEngine.startJob(
+          {
+            jobId,
+            url: msg.format.url,
+            audioUrl: msg.format.audioUrl || undefined,
+            protocol: /** @type {'hls' | 'dash' | 'split'} */ (protocol),
+            filename: msg.filename,
+            title: msg.title || msg.filename,
+            host: msg.host || '',
+            ext: msg.format.ext || 'mp4',
+            headers: msg.headers || {},
+            format: msg.format,
+            pageUrl: msg.pageUrl || '',
+            connections: Math.min(8, Math.max(1, Number(msg.threads) || 4)),
+            speedLimitBps: Number(msg.speedLimitBps) || 0,
+            mediabunnyWorkerUrl: msg.mediabunnyWorkerUrl || ''
+          },
+          makeDurableCallbacks()
+        );
+        return;
+      }
+
+      // Legacy MP3 transcode path
       runningLegacyJobIds.add(jobId);
       runProcessorJob(
         {
@@ -206,9 +274,14 @@ self.onmessage = (event) => {
       const jobId = String(msg.jobId || '');
       if (runningLegacyJobIds.has(jobId)) {
         pauseProcessorJob(jobId);
-      } else {
-        rangeEngine.pauseJob(jobId, makeRangeCallbacks()).catch(() => {});
+        return;
       }
+      resolveDurableEngineKind(jobId)
+        .then((kind) => {
+          if (kind === 'segments') return segmentEngine.pauseJob(jobId, makeDurableCallbacks());
+          if (kind === 'range') return rangeEngine.pauseJob(jobId, makeDurableCallbacks());
+        })
+        .catch(() => {});
       return;
     }
 
@@ -216,13 +289,24 @@ self.onmessage = (event) => {
       const jobId = String(msg.jobId || '');
       if (runningLegacyJobIds.has(jobId)) {
         resumeProcessorJob(jobId);
-      } else {
-        rangeEngine.resumeJob(jobId, makeRangeCallbacks(), {
-          newUrl: msg.newUrl || undefined,
-          connections: msg.threads ? Number(msg.threads) : undefined,
-          speedLimitBps: msg.speedLimitBps !== undefined ? Number(msg.speedLimitBps) : undefined
-        }).catch(() => {});
+        return;
       }
+      resolveDurableEngineKind(jobId)
+        .then((kind) => {
+          if (kind === 'segments') {
+            return segmentEngine.resumeJob(jobId, makeDurableCallbacks(), {
+              connections: msg.threads ? Number(msg.threads) : undefined,
+              speedLimitBps: msg.speedLimitBps !== undefined ? Number(msg.speedLimitBps) : undefined,
+              workerUrl: msg.mediabunnyWorkerUrl || ''
+            });
+          }
+          return rangeEngine.resumeJob(jobId, makeDurableCallbacks(), {
+            newUrl: msg.newUrl || undefined,
+            connections: msg.threads ? Number(msg.threads) : undefined,
+            speedLimitBps: msg.speedLimitBps !== undefined ? Number(msg.speedLimitBps) : undefined
+          });
+        })
+        .catch(() => {});
       return;
     }
 
@@ -231,24 +315,52 @@ self.onmessage = (event) => {
       runningLegacyJobIds.delete(jobId);
       cancelProcessorJob(jobId);
       rangeEngine.cancelJob(jobId).catch(() => {});
+      segmentEngine.cancelJob(jobId).catch(() => {});
       return;
     }
 
-    case 'CONFIRM_HANDOFF_COMPLETE':
-      rangeEngine.confirmHandoffComplete(String(msg.jobId || ''), Number(msg.finalSizeBytes) || 0).catch(() => {});
+    case 'CONFIRM_HANDOFF_COMPLETE': {
+      const jobId = String(msg.jobId || '');
+      const finalSize = Number(msg.finalSizeBytes) || 0;
+      resolveDurableEngineKind(jobId)
+        .then(async (kind) => {
+          if (kind === 'segments') {
+            await segmentEngine.confirmHandoffComplete(jobId, finalSize);
+          } else {
+            await rangeEngine.confirmHandoffComplete(jobId, finalSize);
+          }
+        })
+        .catch(() => {});
       return;
+    }
 
-    case 'HANDOFF_FAILED':
-      rangeEngine.markHandoffFailed(String(msg.jobId || ''), String(msg.reason || 'Handoff failed')).catch(() => {});
+    case 'HANDOFF_FAILED': {
+      const jobId = String(msg.jobId || '');
+      const reason = String(msg.reason || 'Handoff failed');
+      resolveDurableEngineKind(jobId)
+        .then((kind) => {
+          if (kind === 'segments') return segmentEngine.markHandoffFailed(jobId, reason);
+          return rangeEngine.markHandoffFailed(jobId, reason);
+        })
+        .catch(() => {});
       return;
+    }
 
-    case 'SET_SPEED_LIMIT':
+    case 'SET_SPEED_LIMIT': {
+      const bps = Number(msg.bytesPerSec) || 0;
       if (msg.jobId) {
-        rangeEngine.setJobSpeedLimit(String(msg.jobId), Number(msg.bytesPerSec) || 0).catch(() => {});
+        const jobId = String(msg.jobId);
+        resolveDurableEngineKind(jobId)
+          .then((kind) => {
+            if (kind === 'segments') return segmentEngine.setJobSpeedLimit(jobId, bps);
+            return rangeEngine.setJobSpeedLimit(jobId, bps);
+          })
+          .catch(() => {});
       } else {
-        rangeEngine.setGlobalSpeedLimit(Number(msg.bytesPerSec) || 0);
+        sharedGlobalLimiter.setLimit(bps);
       }
       return;
+    }
 
     case 'STORAGE_SELF_TEST':
       runDurableStorageProbe(msg.phase || 'write', msg.jobId || 'opfs_probe_job')

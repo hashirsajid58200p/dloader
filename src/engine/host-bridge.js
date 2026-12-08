@@ -17,6 +17,12 @@ export function initEngineHostBridge({ hostKind }) {
   /** @type {Worker | null} */
   let worker = null;
   let workerAlive = false;
+  let isLeader = false;
+  let disposed = false;
+  /** @type {(() => void) | null} */
+  let releaseLeaderLock = null;
+  /** @type {ReturnType<typeof setInterval> | null} */
+  let hbTimer = null;
   /** @type {Set<string>} */
   const activeJobIds = new Set();
   /** @type {Map<string, string>} */
@@ -76,7 +82,8 @@ export function initEngineHostBridge({ hostKind }) {
           sizeBytes: msg.sizeBytes,
           expectedSize: msg.expectedSize ?? msg.sizeBytes,
           stagedHandoff: Boolean(msg.stagedHandoff),
-          restartReason: msg.restartReason || ''
+          restartReason: msg.restartReason || '',
+          fallbackWarning: msg.fallbackWarning || ''
         }).catch(() => {});
         return;
       }
@@ -129,26 +136,50 @@ export function initEngineHostBridge({ hostKind }) {
     }).catch(() => {});
   }
 
-  spawnWorker();
-  sendHeartbeat();
-  const hbTimer = setInterval(() => {
-    if (worker) {
-      try {
-        worker.postMessage({ cmd: 'PING' });
-      } catch {
-        workerAlive = false;
+  function becomeLeader() {
+    if (disposed || isLeader) return;
+    isLeader = true;
+    spawnWorker();
+    sendHeartbeat();
+    hbTimer = setInterval(() => {
+      if (!isLeader || disposed) return;
+      if (worker) {
+        try {
+          worker.postMessage({ cmd: 'PING' });
+        } catch {
+          workerAlive = false;
+          spawnWorker();
+        }
+      } else {
         spawnWorker();
       }
-    } else {
-      spawnWorker();
-    }
-    sendHeartbeat();
-  }, HOST_HEARTBEAT.INTERVAL_MS);
+      sendHeartbeat();
+    }, HOST_HEARTBEAT.INTERVAL_MS);
+  }
+
+  // Single-leader election via Web Locks API: guarantees that even if Firefox session-restore
+  // or the user opens multiple `manager.html` tabs, STRICTLY ONE host spawns the Engine Worker
+  // and handles `engine_host` commands. Standby tabs promote automatically if the leader closes/crashes.
+  if (typeof navigator !== 'undefined' && navigator.locks?.request) {
+    navigator.locks.request('dloader_engine_host_leader', async () => {
+      if (disposed) return;
+      becomeLeader();
+      await new Promise((resolve) => {
+        releaseLeaderLock = () => resolve(undefined);
+        if (disposed) resolve(undefined);
+      });
+    }).catch(() => {
+      // Fallback if Web Locks is unavailable in a restricted context
+      becomeLeader();
+    });
+  } else {
+    becomeLeader();
+  }
 
   const acceptedTargets = new Set(['engine_host', hostKind === 'offscreen' ? 'offscreen' : 'manager_worker']);
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-    if (!msg || !acceptedTargets.has(msg.target)) return false;
+    if (!isLeader || !msg || !acceptedTargets.has(msg.target)) return false;
 
     switch (msg.action) {
       case 'HOST_PING':
@@ -200,7 +231,8 @@ export function initEngineHostBridge({ hostKind }) {
           jobId: msg.jobId,
           newUrl: msg.newUrl,
           threads: msg.threads,
-          speedLimitBps: msg.speedLimitBps
+          speedLimitBps: msg.speedLimitBps,
+          mediabunnyWorkerUrl
         });
         sendResponse({ ok: true });
         return true;
@@ -268,10 +300,20 @@ export function initEngineHostBridge({ hostKind }) {
   return {
     hostId,
     dispose() {
-      clearInterval(hbTimer);
+      disposed = true;
+      isLeader = false;
+      if (hbTimer) {
+        clearInterval(hbTimer);
+        hbTimer = null;
+      }
       worker?.terminate();
       worker = null;
       for (const jobId of [...blobUrls.keys()]) revokeBlob(jobId);
+      if (releaseLeaderLock) {
+        const fn = releaseLeaderLock;
+        releaseLeaderLock = null;
+        fn();
+      }
     }
   };
 }

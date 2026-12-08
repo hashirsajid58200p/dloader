@@ -267,7 +267,7 @@ if (chrome.notifications?.onClicked) {
 
 // ----- Save Processed Blob & Direct Download Poller -----
 
-async function saveProcessedBlob(jobId, { blobUrl, filename, sizeBytes, expectedSize = null, stagedHandoff = false, restartReason = '' }) {
+async function saveProcessedBlob(jobId, { blobUrl, filename, sizeBytes, expectedSize = null, stagedHandoff = false, restartReason = '', fallbackWarning = '' }) {
   try {
     const downloadId = await chrome.downloads.download({
       url: blobUrl,
@@ -282,6 +282,7 @@ async function saveProcessedBlob(jobId, { blobUrl, filename, sizeBytes, expected
       expectedSize: expectedSize ?? sizeBytes ?? 0,
       stagedHandoff: Boolean(stagedHandoff),
       restartReason: restartReason || '',
+      ...(fallbackWarning ? { fallbackWarning } : {}),
       progress: 99,
       state: 'handoff',
       status: 'downloading'
@@ -1164,7 +1165,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sizeBytes: msg.sizeBytes,
           expectedSize: msg.expectedSize,
           stagedHandoff: msg.stagedHandoff,
-          restartReason: msg.restartReason
+          restartReason: msg.restartReason,
+          fallbackWarning: msg.fallbackWarning
         });
         sendResponse(res);
         return;
