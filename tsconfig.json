@@ -21,7 +21,10 @@
     "src/background/host-manager.js",
     "src/engine/state-machine.js",
     "src/engine/rate-limiter.js",
+    "src/engine/manifests.js",
+    "src/engine/assembler.js",
     "src/engine/range-engine.js",
+    "src/engine/segment-engine.js",
     "src/engine/worker.js",
     "src/engine/host-bridge.js",
     "src/offscreen/index.js"
