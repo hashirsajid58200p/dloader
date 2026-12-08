@@ -5,12 +5,14 @@
 
 import { HOST_HEARTBEAT, HOST_URLS } from '../shared/constants.js';
 import { createId } from '../shared/schema.js';
+import { ensurePersistentStorage } from '../storage/quota.js';
 
 /**
  * Mount the dedicated engine worker bridge in the current host page.
  * @param {{ hostKind: 'offscreen' | 'manager' }} opts
  */
 export function initEngineHostBridge({ hostKind }) {
+  ensurePersistentStorage().catch(() => {});
   const hostId = createId(`host_${hostKind}`);
   /** @type {Worker | null} */
   let worker = null;
@@ -19,6 +21,9 @@ export function initEngineHostBridge({ hostKind }) {
   const activeJobIds = new Set();
   /** @type {Map<string, string>} */
   const blobUrls = new Map();
+
+  /** @type {Map<string, (resp: any) => void>} */
+  const rpcWaiters = new Map();
 
   const mediabunnyWorkerUrl = chrome.runtime.getURL(HOST_URLS.MEDIABUNNY_WORKER);
 
@@ -37,6 +42,13 @@ export function initEngineHostBridge({ hostKind }) {
     w.onmessage = (event) => {
       const msg = event.data;
       if (!msg || typeof msg !== 'object') return;
+
+      if (msg.event === 'RPC_RESULT' && msg.reqId && rpcWaiters.has(msg.reqId)) {
+        const resolve = rpcWaiters.get(msg.reqId);
+        rpcWaiters.delete(msg.reqId);
+        resolve?.(msg.result);
+        return;
+      }
 
       if (msg.event === 'PONG') {
         workerAlive = true;
@@ -180,6 +192,19 @@ export function initEngineHostBridge({ hostKind }) {
         revokeBlob(msg.jobId);
         sendResponse({ ok: true });
         return true;
+
+      case 'STORAGE_SELF_TEST': {
+        if (!worker || !workerAlive) spawnWorker();
+        const reqId = createId('rpc');
+        rpcWaiters.set(reqId, (result) => sendResponse(result));
+        worker?.postMessage({
+          cmd: 'STORAGE_SELF_TEST',
+          reqId,
+          phase: msg.phase || 'write',
+          jobId: msg.jobId || 'opfs_probe_job'
+        });
+        return true;
+      }
 
       case 'REVOKE_BLOB_URL':
         revokeBlob(msg.jobId);

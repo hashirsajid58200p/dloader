@@ -742,6 +742,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return;
       }
 
+      case 'STORAGE_SELF_TEST': {
+        const res = await sendToEngineHost(
+          { action: 'STORAGE_SELF_TEST', phase: msg.phase, jobId: msg.jobId },
+          { ensureAlive: true }
+        );
+        sendResponse(res);
+        return;
+      }
+
       case 'PAGE_META_UPDATE': {
         if (sender.tab?.id != null) {
           const pUrl = msg.pageUrl || sender.tab.url;
