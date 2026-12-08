@@ -41,6 +41,7 @@ function copyDirRecursive(src, dst) {
 
 function buildFirefoxManifest(chromeManifest) {
   const ff = structuredClone(chromeManifest);
+  ff.version = pkg.version;
   ff.permissions = (ff.permissions || []).filter(
     (p) => p !== 'offscreen' && p !== 'declarativeNetRequestWithHostAccess'
   );

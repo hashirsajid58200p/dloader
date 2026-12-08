@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Dloader — Video Downloader",
   "short_name": "Dloader",
-  "version": "4.0.0",
+  "version": "0.1.0",
   "description": "Detect and download videos in SD to 4K UHD and MP3 across streaming sites and social platforms.",
   "permissions": [
     "storage",

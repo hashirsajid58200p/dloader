@@ -13,8 +13,8 @@ Dloader runs **100% locally** on your machine with zero external backend servers
 
 | Version | Supported |
 | :--- | :--- |
-| `4.0.x` | Yes |
-| `< 4.0` | No |
+| `0.1.x` | Yes |
+| `< 0.1` | No |
 
 ## Reporting a Vulnerability
 

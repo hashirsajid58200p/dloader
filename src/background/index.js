@@ -1,4 +1,4 @@
-// Dloader v3.0 — Background Coordinator (Native Companion + Persistent Browser Fallback + Live Badge + Notifications)
+// Dloader — Background Coordinator (Native Companion + Persistent Browser Fallback + Live Badge + Notifications)
 
 import {
   DEFAULT_SETTINGS,

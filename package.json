@@ -1,12 +1,13 @@
 {
   "name": "dloader-extension",
-  "version": "4.0.0",
+  "version": "0.1.0",
   "description": "Dloader — Universal Video Downloader Chrome Extension",
   "main": "background.js",
   "scripts": {
     "build:css": "tailwindcss -i ./styles.src.css -o ./styles.css --minify",
     "build:js": "node scripts/build.mjs",
-    "build": "npm run build:css && npm run build:js"
+    "build": "npm run build:css && npm run build:js",
+    "chaos": "node tools/chaos/index.mjs"
   },
   "dependencies": {
     "@mediabunny/mp3-encoder": "^1.66.5",
@@ -17,6 +18,7 @@
     "@iconify/tailwind": "^1.2.0",
     "@tailwindcss/forms": "^0.5.7",
     "esbuild": "^0.28.2",
+    "playwright": "^1.65.2",
     "tailwindcss": "^3.4.1"
   }
 }
