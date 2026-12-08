@@ -14,3 +14,6 @@ All notable changes to Dloader are documented in this file.
 - Removed all `innerHTML` usage across UI and content scripts and enforced via ESLint (`eslint.config.mjs`).
 - Moved browser download engine into a dedicated Web Worker (`src/engine/worker.js` + `src/engine/host-bridge.js`) supervised by `src/background/host-manager.js` with heartbeat monitoring, respawn, and `onStartup`/`onInstalled` recovery hooks.
 - Moved built outputs to `dist/chrome/`, `dist/firefox/`, and configurable Firefox zip (`DLOADER_FIREFOX_OUT`), added `STORE_BUILD` build flag, `tsconfig.json` (`checkJs`), unit tests (`node:test`), and GitHub Actions CI.
+- Added `unlimitedStorage` permission, typed `DloaderError` vocabulary (`src/shared/errors.js`), persistent storage & quota pre-flight checks (`src/storage/quota.js`), and streaming CRC32 (`src/storage/crc32.js`).
+- Added durable OPFS `FileSystemSyncAccessHandle` staging (`src/storage/opfs.js`), versioned IndexedDB strict-durability journal with rolling backup (`src/storage/journal.js`), and single write-order coordinator with `verifyTail` / streaming `verifyAll` (`src/storage/durable-store.js`).
+- Added crash-injection unit tests with `fake-indexeddb` (`tests/durable-storage.test.mjs`) and real Chromium/Firefox restart persistence probe (`tests/browser-storage-probe.mjs`).
