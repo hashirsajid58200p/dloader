@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:cenc="urn:mpeg:cenc:2013" type="static" mediaPresentationDuration="PT60S">
+  <Period id="1">
+    <AdaptationSet mimeType="video/mp4" contentType="video" codecs="avc1.640028">
+      <ContentProtection schemeIdUri="urn:mpeg:dash:mp4protection:2011" value="cenc" cenc:default_KID="12345678-1234-1234-1234-1234567890ab" />
+      <ContentProtection schemeIdUri="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed">
+        <cenc:pssh>AAAAW3Bzc2gAAAAA7e+LqXnWSs6jyCfc1R0h7QAAADsIARIQEjRWeBI0EjQSNBI0EjRWeBoNd2lkZXZpbmVfdGVzdCIQZGVtb19jb250ZW50X2lkMg==</cenc:pssh>
+      </ContentProtection>
+      <ContentProtection schemeIdUri="urn:uuid:9a04f079-9840-4286-ab92-e65be0885f95" />
+      <SegmentTemplate timescale="1000" duration="4000" startNumber="1" initialization="init.mp4" media="seg_$Number$.m4s" />
+      <Representation id="v1080" bandwidth="5000000" width="1920" height="1080" />
+    </AdaptationSet>
+  </Period>
+</MPD>

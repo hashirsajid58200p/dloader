@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT12S">
+  <Period id="1">
+    <AdaptationSet mimeType="video/mp4" contentType="video" codecs="avc1.64001f">
+      <Representation id="v720" bandwidth="2000000" width="1280" height="720">
+        <SegmentList timescale="1000" duration="4000">
+          <Initialization sourceURL="video_init.mp4" range="0-999" />
+          <SegmentURL media="video_seg_0.m4s" mediaRange="1000-50999" />
+          <SegmentURL media="video_seg_1.m4s" mediaRange="51000-100999" />
+          <SegmentURL media="video_seg_2.m4s" />
+        </SegmentList>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet mimeType="audio/mp4" contentType="audio" codecs="mp4a.40.2">
+      <Representation id="a128" bandwidth="128000">
+        <BaseURL>audio_full.m4a</BaseURL>
+        <SegmentBase indexRange="700-1400">
+          <Initialization range="0-699" />
+        </SegmentBase>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>

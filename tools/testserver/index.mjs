@@ -864,6 +864,19 @@ export function createTestServer(opts = {}) {
         serveMediaResource(req, res, parsedUrl, segCfg, 'video/iso.segment', buf);
         return;
       }
+
+      if (rest === 'expected.json' && variant === 'template') {
+        const hash = crypto.createHash('sha256');
+        const repId = parsedUrl.searchParams.get('rep') || 'v720';
+        hash.update(generateFmp4Buffer(`${baseSeed}:init:${repId}`, 4096, 'ftyp'));
+        for (let i = 1; i <= segCount; i++) {
+          hash.update(generateFmp4Buffer(`${baseSeed}:${repId}:seg:${i}`, segBytes, 'moof'));
+        }
+        const totalBytes = 4096 + segCount * segBytes;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, variant, repId, segCount, totalBytes, sha256: hash.digest('hex') }));
+        return;
+      }
     }
 
     res.writeHead(404, { 'Content-Type': 'text/plain' });

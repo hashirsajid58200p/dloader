@@ -455,17 +455,51 @@ async function runSingleChaos({ playwright, browserName, fault, downloadType, si
       }
 
       result.expectedSha256 = await computeDeterministicSha256(`${seed}:v1`, sizeBytes);
+    } else if (downloadType === 'dash-template') {
+      const segCount = 12;
+      const segPackets = Math.max(128, Math.floor(sizeBytes / (segCount * 188)));
+      const segBytes = segPackets * 188;
+      const basePrefix = '/dash/template';
+      const dashCfg = {
+        segmentCount: segCount,
+        segmentPackets: segPackets,
+        seed: `chaos-dash-${fault}-${runIndex}`,
+        mode: /** @type {any} */ (
+          fault === 'drop' ? 'drop'
+            : fault === 'stall' ? 'stall'
+              : fault === 'throttle' ? 'throttle'
+                : needsInFlightWindow ? 'slow' : 'range'
+        ),
+        ...(fault === 'drop' ? { dropLimit: 1, faultSegment: 4 } : {}),
+        ...(fault === 'stall' ? { stallLimit: 1, faultSegment: 4, stallMs: 8000 } : {}),
+        ...(fault === 'throttle' ? { throttleLimit: 2, retryAfterSec: 1, faultSegment: 3 } : {}),
+        ...(needsInFlightWindow ? { bps: Math.max(32 * 1024, Math.floor(segBytes / 3)) } : {})
+      };
+      testServer.setPathConfig(basePrefix, dashCfg);
+      downloadUrl = `${baseUrl}${basePrefix}/manifest.mpd`;
+      protocol = 'dash';
+      ext = 'mp4';
+
+      const expResp = await fetch(`${baseUrl}${basePrefix}/expected.json`);
+      const expJson = await expResp.json();
+      result.expectedSha256 = expJson.sha256;
+      result.fileSizeBytes = expJson.totalBytes;
     } else {
-      const variant = downloadType === 'hls-aes' ? 'aes128' : 'vod';
+      const variant = downloadType === 'hls-aes'
+        ? 'aes128'
+        : downloadType === 'hls-fmp4'
+          ? 'fmp4'
+          : downloadType === 'hls-byterange'
+            ? 'byterange'
+            : 'vod';
       const segCount = 16;
       const segPackets = Math.max(128, Math.floor(sizeBytes / (segCount * 188)));
       const segBytes = segPackets * 188;
-      result.fileSizeBytes = segCount * segBytes;
       const basePrefix = `/hls/${variant}`;
       const hlsCfg = {
         segmentCount: segCount,
         segmentPackets: segPackets,
-        seed: `chaos-hls-${fault}-${runIndex}`,
+        seed: `chaos-hls-${variant}-${fault}-${runIndex}`,
         mode: /** @type {any} */ (
           fault === 'drop' ? 'drop'
             : fault === 'stall' ? 'stall'
@@ -485,6 +519,7 @@ async function runSingleChaos({ playwright, browserName, fault, downloadType, si
       const expResp = await fetch(`${baseUrl}${basePrefix}/expected.json`);
       const expJson = await expResp.json();
       result.expectedSha256 = expJson.sha256;
+      result.fileSizeBytes = expJson.totalBytes;
     }
 
     session = await launchBrowserWithExtension({
@@ -543,8 +578,16 @@ async function runSingleChaos({ playwright, browserName, fault, downloadType, si
     function clearSpeedCap() {
       if (downloadType === 'direct') {
         testServer.setPathConfig(filePath, { mode: 'range', bps: 0 });
+      } else if (downloadType === 'dash-template') {
+        testServer.setPathConfig('/dash/template', { mode: 'range', bps: 0 });
       } else {
-        const variant = downloadType === 'hls-aes' ? 'aes128' : 'vod';
+        const variant = downloadType === 'hls-aes'
+          ? 'aes128'
+          : downloadType === 'hls-fmp4'
+            ? 'fmp4'
+            : downloadType === 'hls-byterange'
+              ? 'byterange'
+              : 'vod';
         testServer.setPathConfig(`/hls/${variant}`, { mode: 'range', bps: 0 });
       }
     }
@@ -797,8 +840,8 @@ async function main() {
 
   const faults = args.fault === 'all' ? ALL_FAULTS : args.fault.split(',');
   const types = args.type === 'all'
-    ? /** @type {Array<'direct' | 'hls' | 'hls-aes'>} */ (['direct', 'hls', 'hls-aes'])
-    : /** @type {Array<'direct' | 'hls' | 'hls-aes'>} */ (args.type.split(','));
+    ? /** @type {Array<any>} */ (['direct', 'hls', 'hls-aes', 'hls-fmp4', 'hls-byterange', 'dash-template'])
+    : /** @type {Array<any>} */ (args.type.split(','));
 
   // Prepare unpacked Firefox extension once if Firefox is included
   let ffUnpackedDir = '';
@@ -814,7 +857,7 @@ async function main() {
   const sizeBytes = Math.round(args.sizeMb * 1024 * 1024);
   const results = [];
 
-  /** @type {Array<{ browserName: 'chromium' | 'firefox', downloadType: 'direct' | 'hls' | 'hls-aes', fault: string, bytes: number }>} */
+  /** @type {Array<{ browserName: 'chromium' | 'firefox', downloadType: any, fault: string, bytes: number }>} */
   const plan = [];
   if (args.matrix === 'baseline') {
     for (const browserName of browsers) {
@@ -826,6 +869,24 @@ async function main() {
       }
       for (const fault of ['none', 'sigkill', 'drop']) {
         plan.push({ browserName, downloadType: 'hls-aes', fault, bytes: 3 * 1024 * 1024 });
+      }
+    }
+  } else if (args.matrix === 'segments') {
+    for (const browserName of browsers) {
+      for (const fault of ['none', 'sigkill', 'close', 'offline', 'proxy-kill', 'drop', 'stall', 'throttle']) {
+        plan.push({ browserName, downloadType: 'hls', fault, bytes: 3 * 1024 * 1024 });
+      }
+      for (const fault of ['none', 'sigkill', 'close', 'drop']) {
+        plan.push({ browserName, downloadType: 'hls-aes', fault, bytes: 3 * 1024 * 1024 });
+      }
+      for (const fault of ['none', 'sigkill']) {
+        plan.push({ browserName, downloadType: 'hls-fmp4', fault, bytes: 3 * 1024 * 1024 });
+      }
+      for (const fault of ['none', 'drop']) {
+        plan.push({ browserName, downloadType: 'hls-byterange', fault, bytes: 3 * 1024 * 1024 });
+      }
+      for (const fault of ['none', 'sigkill', 'drop', 'stall']) {
+        plan.push({ browserName, downloadType: 'dash-template', fault, bytes: 3 * 1024 * 1024 });
       }
     }
   } else {
@@ -865,7 +926,11 @@ async function main() {
     generatedAt: new Date().toISOString(),
     version: pkg.version,
     browsers,
-    downloadType: args.matrix === 'baseline' ? 'direct,hls,hls-aes' : types.join(','),
+    downloadType: args.matrix === 'baseline'
+      ? 'direct,hls,hls-aes'
+      : args.matrix === 'segments'
+        ? 'hls,hls-aes,hls-fmp4,hls-byterange,dash-template'
+        : types.join(','),
     sizeBytes,
     totals: {
       runs: results.length,
