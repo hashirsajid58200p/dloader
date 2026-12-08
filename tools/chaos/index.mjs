@@ -214,6 +214,12 @@ async function launchBrowserWithExtension({ playwright, browserName, profileDir,
       async readQueue() {
         try {
           return await page.evaluate(async () => {
+            const idxRes = await chrome.storage.local.get('job_index');
+            if (Array.isArray(idxRes.job_index) && idxRes.job_index.length > 0) {
+              const keys = idxRes.job_index.map((id) => `job_${id}`);
+              const items = await chrome.storage.local.get(keys);
+              return idxRes.job_index.map((id) => items[`job_${id}`]).filter(Boolean);
+            }
             const res = await chrome.storage.session.get('dloader_queue');
             return Array.isArray(res.dloader_queue) ? res.dloader_queue : [];
           });
@@ -303,6 +309,12 @@ async function launchBrowserWithExtension({ playwright, browserName, profileDir,
       rdp.consoleActor = bgConsoleActor;
       try {
         return await rdp.evalAsync(`
+          const idxRes = await browser.storage.local.get('job_index');
+          if (Array.isArray(idxRes.job_index) && idxRes.job_index.length > 0) {
+            const keys = idxRes.job_index.map((id) => 'job_' + id);
+            const items = await browser.storage.local.get(keys);
+            return idxRes.job_index.map((id) => items['job_' + id]).filter(Boolean);
+          }
           const res = await browser.storage.session.get('dloader_queue');
           return Array.isArray(res.dloader_queue) ? res.dloader_queue : [];
         `);

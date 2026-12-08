@@ -1,18 +1,22 @@
-// Dloader Persistent Download Manager Page (Full-tab UI + Persistent Browser Worker on Firefox)
+// Dloader Persistent Download Manager Page (Full-tab UI + Persistent Engine Worker Host on Firefox)
 
+import { STORAGE_KEYS } from '../shared/constants.js';
 import {
   DEFAULT_SETTINGS,
   formatBytes,
   formatEta,
   formatSpeed
 } from '../shared/schema.js';
-import {
-  cancelProcessorJob,
-  pauseProcessorJob,
-  resumeProcessorJob,
-  revokeProcessorBlob,
-  runProcessorJob
-} from '../engine/processor.js';
+import { isJobStorageChange, listJobs } from '../shared/storage.js';
+import { initEngineHostBridge } from '../engine/host-bridge.js';
+
+const IS_FIREFOX = typeof __IS_FIREFOX__ !== 'undefined'
+  ? __IS_FIREFOX__
+  : (typeof chrome !== 'undefined' && typeof chrome.offscreen === 'undefined');
+
+if (IS_FIREFOX) {
+  initEngineHostBridge({ hostKind: 'manager' });
+}
 
 const els = {
   enginePill: document.getElementById('mgr-engine-pill'),
@@ -57,10 +61,14 @@ function renderQueue(jobs) {
   if (jobs.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'bg-surface border border-line rounded-lg py-10 flex flex-col items-center justify-center gap-3 text-center';
-    empty.innerHTML = `
-      <img src="images/mascot-ready.png" alt="" class="w-24 h-24 object-contain" />
-      <p class="text-[13px] font-medium text-ink">No active downloads</p>
-    `;
+    const img = document.createElement('img');
+    img.src = 'images/mascot-ready.png';
+    img.alt = '';
+    img.className = 'w-24 h-24 object-contain';
+    const msg = document.createElement('p');
+    msg.className = 'text-[13px] font-medium text-ink';
+    msg.textContent = 'No active downloads';
+    empty.append(img, msg);
     els.queue.appendChild(empty);
     return;
   }
@@ -248,65 +256,29 @@ function actionBtn(text, onClick, variant = 'neutral') {
   return b;
 }
 
-// Persistent Firefox browser-fallback worker listener (survives 30s Event Page sleep!)
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  if (!msg || msg.target !== 'manager_worker') return false;
-  switch (msg.action) {
-    case 'START_WORKER_DOWNLOAD':
-      runProcessorJob(msg, {
-        onProgress(jobId, data) {
-          chrome.runtime.sendMessage({ action: 'OFFSCREEN_PROGRESS', jobId, ...data }).catch(() => {});
-        },
-        async onReadyForSave(jobId, payload) {
-          await chrome.runtime.sendMessage({ action: 'OFFSCREEN_READY_FOR_SAVE', jobId, ...payload });
-        },
-        async onError(jobId, error) {
-          chrome.runtime.sendMessage({ action: 'OFFSCREEN_ERROR', jobId, error }).catch(() => {});
-        }
-      });
-      sendResponse({ ok: true });
-      return true;
-    case 'PAUSE_OFFSCREEN_JOB':
-      pauseProcessorJob(msg.jobId);
-      sendResponse({ ok: true });
-      return true;
-    case 'RESUME_OFFSCREEN_JOB':
-      resumeProcessorJob(msg.jobId);
-      sendResponse({ ok: true });
-      return true;
-    case 'CANCEL_OFFSCREEN_JOB':
-      cancelProcessorJob(msg.jobId);
-      sendResponse({ ok: true });
-      return true;
-    case 'REVOKE_BLOB_URL':
-      revokeProcessorBlob(msg.jobId);
-      sendResponse({ ok: true });
-      return true;
-    default:
-      return false;
-  }
-});
-
 async function refresh() {
-  const [sess, loc, ping] = await Promise.all([
-    chrome.storage.session.get(['dloader_queue', 'dloader_native_status']),
-    chrome.storage.local.get(['dloader_history', 'dloader_settings']),
+  const [sess, loc, jobs, ping] = await Promise.all([
+    chrome.storage.session.get([STORAGE_KEYS.NATIVE_STATUS]),
+    chrome.storage.local.get([STORAGE_KEYS.HISTORY, STORAGE_KEYS.SETTINGS]),
+    listJobs(),
     sendMsg({ action: 'PING_NATIVE' })
   ]);
-  const settings = { ...DEFAULT_SETTINGS, ...(loc.dloader_settings || {}) };
+  const settings = { ...DEFAULT_SETTINGS, ...(loc[STORAGE_KEYS.SETTINGS] || {}) };
   applyTheme(settings.themeMode);
-  renderEngine(ping?.nativeStatus || sess.dloader_native_status);
-  renderQueue(sess.dloader_queue || []);
-  renderHistory(loc.dloader_history || []);
+  renderEngine(ping?.nativeStatus || sess[STORAGE_KEYS.NATIVE_STATUS]);
+  renderQueue(jobs);
+  renderHistory(loc[STORAGE_KEYS.HISTORY] || []);
 }
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'session') {
-    if (changes.dloader_queue) renderQueue(changes.dloader_queue.newValue || []);
-    if (changes.dloader_native_status) renderEngine(changes.dloader_native_status.newValue);
+    if (changes[STORAGE_KEYS.NATIVE_STATUS]) renderEngine(changes[STORAGE_KEYS.NATIVE_STATUS].newValue);
   } else if (area === 'local') {
-    if (changes.dloader_history) renderHistory(changes.dloader_history.newValue || []);
-    if (changes.dloader_settings) applyTheme(changes.dloader_settings.newValue?.themeMode);
+    if (isJobStorageChange(changes, area)) {
+      listJobs().then(renderQueue).catch(() => {});
+    }
+    if (changes[STORAGE_KEYS.HISTORY]) renderHistory(changes[STORAGE_KEYS.HISTORY].newValue || []);
+    if (changes[STORAGE_KEYS.SETTINGS]) applyTheme(changes[STORAGE_KEYS.SETTINGS].newValue?.themeMode);
   }
 });
 

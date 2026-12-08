@@ -3,6 +3,7 @@
 // - Bridges MAIN-world page-hook payloads to background
 // - Renders standalone floating Dloader Mascot + in-page Video (SD->4K UHD) / Audio (MP3/M4A) / Subs picker
 
+import { STORAGE_KEYS } from '../shared/constants.js';
 import {
   DEFAULT_SETTINGS,
   buildThumbnailOptions,
@@ -370,9 +371,63 @@ import {
     cap.classList.toggle('active', accent);
   }
 
-  const DOWNLOAD_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>';
-  const CHECK_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
-  const CLOSE_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+
+  function createSvgIcon(kind) {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('width', '14');
+    svg.setAttribute('height', '14');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', kind === 'check' ? '2.2' : '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+
+    const add = (tag, attrs) => {
+      const el = document.createElementNS(SVG_NS, tag);
+      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+      svg.appendChild(el);
+    };
+
+    if (kind === 'download') {
+      add('path', { d: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4' });
+      add('polyline', { points: '7 10 12 15 17 10' });
+      add('line', { x1: '12', y1: '15', x2: '12', y2: '3' });
+    } else if (kind === 'check') {
+      add('polyline', { points: '20 6 9 17 4 12' });
+    } else if (kind === 'close') {
+      add('line', { x1: '18', y1: '6', x2: '6', y2: '18' });
+      add('line', { x1: '6', y1: '6', x2: '18', y2: '18' });
+    }
+    return svg;
+  }
+
+  function createEmptyMessage(text) {
+    const div = document.createElement('div');
+    div.className = 'empty-msg';
+    div.textContent = text;
+    return div;
+  }
+
+  function createDrmNotice() {
+    const box = document.createElement('div');
+    box.className = 'drm-box';
+    const img = document.createElement('img');
+    img.src = chrome.runtime.getURL('images/mascot-error.png');
+    img.alt = '';
+    const textWrap = document.createElement('div');
+    const title = document.createElement('div');
+    title.className = 'drm-title';
+    title.textContent = 'DRM protected';
+    const sub = document.createElement('div');
+    sub.className = 'drm-sub';
+    sub.textContent = 'Encrypted stream cannot be downloaded';
+    textWrap.append(title, sub);
+    box.append(img, textWrap);
+    return box;
+  }
 
   function renderPopoverContent() {
     if (!activeShadow) return;
@@ -397,7 +452,7 @@ import {
       bestBtn.style.display = 'none';
       subsTabBtn.style.display = 'none';
       if (thumbTabBtn) thumbTabBtn.style.display = 'none';
-      bodyEl.innerHTML = '<div class="empty-msg">Scanning video qualities…</div>';
+      bodyEl.replaceChildren(createEmptyMessage('Scanning video qualities…'));
       return;
     }
 
@@ -407,15 +462,7 @@ import {
       bestBtn.style.display = 'none';
       subsTabBtn.style.display = 'none';
       if (thumbTabBtn) thumbTabBtn.style.display = 'none';
-      bodyEl.innerHTML = `
-        <div class="drm-box">
-          <img src="${chrome.runtime.getURL('images/mascot-error.png')}" alt="" />
-          <div>
-            <div class="drm-title">DRM protected</div>
-            <div class="drm-sub">Encrypted stream cannot be downloaded</div>
-          </div>
-        </div>
-      `;
+      bodyEl.replaceChildren(createDrmNotice());
       return;
     }
 
@@ -432,7 +479,10 @@ import {
 
     bestBtn.style.display = videoFormats.length > 0 ? 'inline-flex' : 'none';
     if (videoFormats.length > 0) {
-      bestBtn.innerHTML = `${DOWNLOAD_SVG}<span class="btn-lbl">Best ${videoFormats[0].label || 'MP4'}</span>`;
+      const lbl = document.createElement('span');
+      lbl.className = 'btn-lbl';
+      lbl.textContent = `Best ${videoFormats[0].label || 'MP4'}`;
+      bestBtn.replaceChildren(createSvgIcon('download'), lbl);
       bestBtn.onclick = () => triggerFormatDownload(currentMedia, videoFormats[0]);
     }
 
@@ -440,7 +490,7 @@ import {
 
     if (popoverTab === 'video') {
       if (videoFormats.length === 0) {
-        bodyEl.innerHTML = '<div class="empty-msg">No video qualities found</div>';
+        bodyEl.replaceChildren(createEmptyMessage('No video qualities found'));
         return;
       }
       for (const fmt of videoFormats) {
@@ -448,7 +498,7 @@ import {
       }
     } else if (popoverTab === 'audio') {
       if (audioFormats.length === 0) {
-        bodyEl.innerHTML = '<div class="empty-msg">No audio tracks found</div>';
+        bodyEl.replaceChildren(createEmptyMessage('No audio tracks found'));
         return;
       }
       for (const fmt of audioFormats) {
@@ -474,11 +524,11 @@ import {
         btn.className = 'fmt-btn';
         btn.title = `Download ${sub.label || 'subtitles'}`;
         btn.setAttribute('aria-label', btn.title);
-        btn.innerHTML = DOWNLOAD_SVG;
+        btn.replaceChildren(createSvgIcon('download'));
         btn.addEventListener('click', async () => {
           await safeSendMessage({ action: 'DOWNLOAD_SUBTITLE', title: currentMedia.title, subtitle: sub });
-          btn.innerHTML = CHECK_SVG;
-          setTimeout(() => { btn.innerHTML = DOWNLOAD_SVG; }, 1500);
+          btn.replaceChildren(createSvgIcon('check'));
+          setTimeout(() => { btn.replaceChildren(createSvgIcon('download')); }, 1500);
         });
 
         row.append(left, btn);
@@ -505,7 +555,7 @@ import {
         btn.className = 'fmt-btn';
         btn.title = `Download ${thumb.label} thumbnail`;
         btn.setAttribute('aria-label', btn.title);
-        btn.innerHTML = DOWNLOAD_SVG;
+        btn.replaceChildren(createSvgIcon('download'));
         btn.addEventListener('click', async () => {
           await safeSendMessage({
             action: 'DOWNLOAD_THUMBNAIL',
@@ -513,8 +563,8 @@ import {
             thumbnail: thumb,
             headers: { referer: window.location.href, origin: window.location.origin }
           });
-          btn.innerHTML = CHECK_SVG;
-          setTimeout(() => { btn.innerHTML = DOWNLOAD_SVG; }, 1500);
+          btn.replaceChildren(createSvgIcon('check'));
+          setTimeout(() => { btn.replaceChildren(createSvgIcon('download')); }, 1500);
         });
 
         row.append(left, btn);
@@ -550,7 +600,7 @@ import {
     btn.className = 'fmt-btn';
     btn.title = `Download ${fmt.label || 'video'}`;
     btn.setAttribute('aria-label', btn.title);
-    btn.innerHTML = DOWNLOAD_SVG;
+    btn.replaceChildren(createSvgIcon('download'));
     btn.addEventListener('click', () => triggerFormatDownload(media, fmt));
 
     row.append(left, btn);
@@ -899,33 +949,64 @@ import {
     const popover = document.createElement('div');
     popover.id = 'dl-popover';
     popover.className = 'popover';
-    popover.innerHTML = `
-      <div class="pop-head">
-        <span id="dl-pop-title" class="pop-title">Video</span>
-        <button id="dl-close-btn" type="button" class="close-btn" aria-label="Close">${CLOSE_SVG}</button>
-      </div>
-      <div class="tabs-bar">
-        <div class="tab-group">
-          <button type="button" class="tab-btn active" data-tab="video">Video</button>
-          <button type="button" class="tab-btn" data-tab="audio">Audio</button>
-          <button id="dl-tab-subs" type="button" class="tab-btn" data-tab="subs">Subs</button>
-          <button id="dl-tab-thumb" type="button" class="tab-btn" data-tab="thumb">Thumb</button>
-        </div>
-        <button id="dl-best-btn" type="button" class="best-btn">${DOWNLOAD_SVG}<span class="btn-lbl">Best</span></button>
-      </div>
-      <div id="dl-pop-body" class="pop-body"></div>
-    `;
 
-    popover.addEventListener('click', (e) => e.stopPropagation());
-    popover.querySelector('#dl-close-btn').addEventListener('click', () => {
-      popoverOpen = false;
-      renderPopoverContent();
-    });
-    popover.querySelectorAll('.tab-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        popoverTab = btn.dataset.tab;
+    const popHead = document.createElement('div');
+    popHead.className = 'pop-head';
+    const popTitle = document.createElement('span');
+    popTitle.id = 'dl-pop-title';
+    popTitle.className = 'pop-title';
+    popTitle.textContent = 'Video';
+    const closeBtn = document.createElement('button');
+    closeBtn.id = 'dl-close-btn';
+    closeBtn.type = 'button';
+    closeBtn.className = 'close-btn';
+    closeBtn.setAttribute('aria-label', 'Close');
+    closeBtn.appendChild(createSvgIcon('close'));
+    popHead.append(popTitle, closeBtn);
+
+    const tabsBar = document.createElement('div');
+    tabsBar.className = 'tabs-bar';
+    const tabGroup = document.createElement('div');
+    tabGroup.className = 'tab-group';
+    const tabMeta = [
+      { id: '', tab: 'video', label: 'Video', active: true },
+      { id: '', tab: 'audio', label: 'Audio', active: false },
+      { id: 'dl-tab-subs', tab: 'subs', label: 'Subs', active: false },
+      { id: 'dl-tab-thumb', tab: 'thumb', label: 'Thumb', active: false }
+    ];
+    for (const def of tabMeta) {
+      const tb = document.createElement('button');
+      if (def.id) tb.id = def.id;
+      tb.type = 'button';
+      tb.className = def.active ? 'tab-btn active' : 'tab-btn';
+      tb.dataset.tab = def.tab;
+      tb.textContent = def.label;
+      tb.addEventListener('click', () => {
+        popoverTab = def.tab;
         renderPopoverContent();
       });
+      tabGroup.appendChild(tb);
+    }
+
+    const bestBtn = document.createElement('button');
+    bestBtn.id = 'dl-best-btn';
+    bestBtn.type = 'button';
+    bestBtn.className = 'best-btn';
+    const bestLbl = document.createElement('span');
+    bestLbl.className = 'btn-lbl';
+    bestLbl.textContent = 'Best';
+    bestBtn.append(createSvgIcon('download'), bestLbl);
+    tabsBar.append(tabGroup, bestBtn);
+
+    const popBody = document.createElement('div');
+    popBody.id = 'dl-pop-body';
+    popBody.className = 'pop-body';
+
+    popover.append(popHead, tabsBar, popBody);
+    popover.addEventListener('click', (e) => e.stopPropagation());
+    closeBtn.addEventListener('click', () => {
+      popoverOpen = false;
+      renderPopoverContent();
     });
 
     wrap.append(trigger, dismiss, popover);
@@ -1043,15 +1124,15 @@ import {
     });
 
     chrome.storage.onChanged.addListener((changes, area) => {
-      if (area === 'local' && changes.dloader_settings) {
-        inlineButtonEnabled = changes.dloader_settings.newValue?.inlineButton ?? true;
-        skipAdVideos = changes.dloader_settings.newValue?.skipAdVideos ?? true;
+      if (area === 'local' && changes[STORAGE_KEYS.SETTINGS]) {
+        inlineButtonEnabled = changes[STORAGE_KEYS.SETTINGS].newValue?.inlineButton ?? true;
+        skipAdVideos = changes[STORAGE_KEYS.SETTINGS].newValue?.skipAdVideos ?? true;
         if (!inlineButtonEnabled) removeFloatingWidget();
         else scanAndReportPage();
       }
-      if (area === 'session' && changes.dloader_queue && activeJobId) {
-        const jobs = changes.dloader_queue.newValue || [];
-        const job = jobs.find((j) => j.id === activeJobId);
+      if (area === 'local' && activeJobId) {
+        const jobKey = `${STORAGE_KEYS.JOB_PREFIX}${activeJobId}`;
+        const job = changes[jobKey]?.newValue;
         if (!job) return;
         if (job.status === 'completed') {
           setMascotCaption('Saved', true);

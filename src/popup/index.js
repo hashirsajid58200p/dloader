@@ -1,5 +1,6 @@
 // Dloader Popup UI Controller (Zero inline handlers, reactive chrome.storage updates)
 
+import { STORAGE_KEYS } from '../shared/constants.js';
 import {
   DEFAULT_SETTINGS,
   buildThumbnailOptions,
@@ -8,6 +9,20 @@ import {
   formatEta,
   formatSpeed
 } from '../shared/schema.js';
+import { isJobStorageChange, listJobs } from '../shared/storage.js';
+
+function createIconSpan(iconClass, sizeClass = 'w-3.5 h-3.5') {
+  const s = document.createElement('span');
+  s.className = `${iconClass} ${sizeClass}`;
+  return s;
+}
+
+function createLabelSpan(text) {
+  const s = document.createElement('span');
+  s.className = 'dl-btn-label';
+  s.textContent = text;
+  return s;
+}
 
 let currentTabId = null;
 let currentView = 'videos';
@@ -162,7 +177,7 @@ function renderVideos() {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'mt-1 dl-btn dl-btn-md dl-btn-primary';
-    btn.innerHTML = '<span class="icon-[lucide--refresh-cw] w-3.5 h-3.5"></span><span class="dl-btn-label">Rescan page</span>';
+    btn.append(createIconSpan('icon-[lucide--refresh-cw]'), createLabelSpan('Rescan page'));
     btn.addEventListener('click', handleRescan);
 
     empty.append(img, title, hint, btn);
@@ -332,7 +347,10 @@ function renderVideos() {
       const bestBtn = document.createElement('button');
       bestBtn.type = 'button';
       bestBtn.className = 'dl-btn dl-btn-sm dl-btn-primary';
-      bestBtn.innerHTML = `<span class="icon-[lucide--download] w-3.5 h-3.5"></span><span class="dl-btn-label">Best ${videoFormats[0].label}</span>`;
+      bestBtn.append(
+        createIconSpan('icon-[lucide--download]'),
+        createLabelSpan(`Best ${videoFormats[0].label || 'MP4'}`)
+      );
       bestBtn.addEventListener('click', async () => {
         bestBtn.disabled = true;
         const resp = await sendMsg({ action: 'START_DOWNLOAD', media, format: videoFormats[0] });
@@ -376,7 +394,7 @@ function renderVideos() {
         dlBtn.title = `Download ${sub.label || 'subtitles'}`;
         dlBtn.ariaLabel = dlBtn.title;
         dlBtn.className = 'dl-btn dl-btn-icon-sm dl-btn-primary';
-        dlBtn.innerHTML = '<span class="icon-[lucide--download] w-3.5 h-3.5"></span>';
+        dlBtn.appendChild(createIconSpan('icon-[lucide--download]'));
         dlBtn.addEventListener('click', async () => {
           await sendMsg({ action: 'DOWNLOAD_SUBTITLE', title: media.title, subtitle: sub });
           showToast('Subtitle saved');
@@ -412,7 +430,7 @@ function renderVideos() {
         dlBtn.title = `Download ${thumb.label} thumbnail`;
         dlBtn.ariaLabel = dlBtn.title;
         dlBtn.className = 'dl-btn dl-btn-icon-sm dl-btn-primary';
-        dlBtn.innerHTML = '<span class="icon-[lucide--download] w-3.5 h-3.5"></span>';
+        dlBtn.appendChild(createIconSpan('icon-[lucide--download]'));
         dlBtn.addEventListener('click', async () => {
           const resp = await sendMsg({
             action: 'DOWNLOAD_THUMBNAIL',
@@ -463,7 +481,7 @@ function renderVideos() {
       dlBtn.title = `Download ${fmt.label || 'video'}`;
       dlBtn.ariaLabel = dlBtn.title;
       dlBtn.className = 'dl-btn dl-btn-icon-sm dl-btn-primary';
-      dlBtn.innerHTML = '<span class="icon-[lucide--download] w-3.5 h-3.5"></span>';
+      dlBtn.appendChild(createIconSpan('icon-[lucide--download]'));
       dlBtn.addEventListener('click', async () => {
         dlBtn.disabled = true;
         const resp = await sendMsg({ action: 'START_DOWNLOAD', media, format: fmt });
@@ -489,9 +507,9 @@ function renderVideos() {
       moreBtn.type = 'button';
       moreBtn.className = 'dl-btn w-full h-9 rounded-none border-0 border-t border-line text-[11px] text-ink-secondary hover:text-ink hover:bg-raised';
       if (isExpanded) {
-        moreBtn.innerHTML = '<span class="dl-btn-label">Show fewer</span><span class="icon-[lucide--chevron-up] w-3.5 h-3.5"></span>';
+        moreBtn.append(createLabelSpan('Show fewer'), createIconSpan('icon-[lucide--chevron-up]'));
       } else {
-        moreBtn.innerHTML = `<span class="dl-btn-label">${activeList.length - 5} more</span><span class="icon-[lucide--chevron-down] w-3.5 h-3.5"></span>`;
+        moreBtn.append(createLabelSpan(`${activeList.length - 5} more`), createIconSpan('icon-[lucide--chevron-down]'));
       }
       moreBtn.addEventListener('click', () => {
         if (expandedMediaIds.has(expandKey)) expandedMediaIds.delete(expandKey);
@@ -942,21 +960,23 @@ function wireEvents() {
   // Live reactive updates from background service worker
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'session') {
-      if (currentTabId != null && changes[`tab_media_${currentTabId}`]) {
-        state.media = changes[`tab_media_${currentTabId}`].newValue || [];
+      if (currentTabId != null && changes[`${STORAGE_KEYS.TAB_MEDIA_PREFIX}${currentTabId}`]) {
+        state.media = changes[`${STORAGE_KEYS.TAB_MEDIA_PREFIX}${currentTabId}`].newValue || [];
         renderVideos();
       }
-      if (changes.dloader_queue) {
-        state.queue = changes.dloader_queue.newValue || [];
-        renderQueue();
-      }
     } else if (area === 'local') {
-      if (changes.dloader_history) {
-        state.history = changes.dloader_history.newValue || [];
+      if (isJobStorageChange(changes, area)) {
+        listJobs().then((jobs) => {
+          state.queue = jobs;
+          renderQueue();
+        }).catch(() => {});
+      }
+      if (changes[STORAGE_KEYS.HISTORY]) {
+        state.history = changes[STORAGE_KEYS.HISTORY].newValue || [];
         renderHistory();
       }
-      if (changes.dloader_settings) {
-        state.settings = { ...DEFAULT_SETTINGS, ...(changes.dloader_settings.newValue || {}) };
+      if (changes[STORAGE_KEYS.SETTINGS]) {
+        state.settings = { ...DEFAULT_SETTINGS, ...(changes[STORAGE_KEYS.SETTINGS].newValue || {}) };
         renderSettings();
       }
     }
