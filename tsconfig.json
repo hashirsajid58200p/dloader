@@ -14,7 +14,9 @@
   "include": [
     "src/types/**/*.d.ts",
     "src/shared/constants.js",
+    "src/shared/errors.js",
     "src/shared/storage.js",
+    "src/storage/**/*.js",
     "src/background/dnr.js",
     "src/background/host-manager.js",
     "src/engine/worker.js",

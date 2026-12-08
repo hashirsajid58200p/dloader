@@ -6,6 +6,7 @@
   "description": "Detect and download videos in SD to 4K UHD and MP3 across streaming sites and social platforms.",
   "permissions": [
     "storage",
+    "unlimitedStorage",
     "tabs",
     "downloads",
     "webRequest",
