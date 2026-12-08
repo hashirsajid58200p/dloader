@@ -161,12 +161,12 @@ async function decryptAes128(dataBytes, keyCrypto, ivBytes) {
 }
 
 async function downloadHlsTrack(playlistUrl, state, threads, onProgress) {
-  let manifestText = await fetchWithRetry(playlistUrl, state, { responseType: 'text' });
+  let manifestText = /** @type {string} */ (await fetchWithRetry(playlistUrl, state, { responseType: 'text' }));
   let parsed = parseHlsManifest(manifestText, playlistUrl);
 
   if (parsed.isMaster && parsed.variants.length > 0) {
     playlistUrl = parsed.variants[0].url;
-    manifestText = await fetchWithRetry(playlistUrl, state, { responseType: 'text' });
+    manifestText = /** @type {string} */ (await fetchWithRetry(playlistUrl, state, { responseType: 'text' }));
     parsed = parseHlsManifest(manifestText, playlistUrl);
   }
 
