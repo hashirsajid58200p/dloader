@@ -1,0 +1,203 @@
+// @ts-check
+// Shared Engine Host Bridge (runs in Chrome offscreen.html and Firefox persistent manager.html).
+// Spawns and supervises the dedicated engine Worker, manages host-side Blob URLs for downloads.download,
+// and emits periodic HOST_HEARTBEAT pings so the background script detects and respawns dead hosts.
+
+import { HOST_HEARTBEAT, HOST_URLS } from '../shared/constants.js';
+import { createId } from '../shared/schema.js';
+
+/**
+ * Mount the dedicated engine worker bridge in the current host page.
+ * @param {{ hostKind: 'offscreen' | 'manager' }} opts
+ */
+export function initEngineHostBridge({ hostKind }) {
+  const hostId = createId(`host_${hostKind}`);
+  /** @type {Worker | null} */
+  let worker = null;
+  let workerAlive = false;
+  /** @type {Set<string>} */
+  const activeJobIds = new Set();
+  /** @type {Map<string, string>} */
+  const blobUrls = new Map();
+
+  const mediabunnyWorkerUrl = chrome.runtime.getURL(HOST_URLS.MEDIABUNNY_WORKER);
+
+  function spawnWorker() {
+    if (worker) {
+      try {
+        worker.terminate();
+      } catch {
+        // ignore
+      }
+    }
+    const w = new Worker(chrome.runtime.getURL(HOST_URLS.ENGINE_WORKER));
+    worker = w;
+    workerAlive = true;
+
+    w.onmessage = (event) => {
+      const msg = event.data;
+      if (!msg || typeof msg !== 'object') return;
+
+      if (msg.event === 'PONG') {
+        workerAlive = true;
+        return;
+      }
+
+      if (msg.event === 'PROGRESS') {
+        chrome.runtime.sendMessage({
+          action: 'OFFSCREEN_PROGRESS',
+          jobId: msg.jobId,
+          ...(msg.data || {})
+        }).catch(() => {});
+        return;
+      }
+
+      if (msg.event === 'READY_FOR_SAVE') {
+        activeJobIds.delete(msg.jobId);
+        const blobUrl = URL.createObjectURL(msg.blob);
+        blobUrls.set(msg.jobId, blobUrl);
+        chrome.runtime.sendMessage({
+          action: 'OFFSCREEN_READY_FOR_SAVE',
+          jobId: msg.jobId,
+          blobUrl,
+          filename: msg.filename,
+          sizeBytes: msg.sizeBytes
+        }).catch(() => {});
+        return;
+      }
+
+      if (msg.event === 'ERROR') {
+        activeJobIds.delete(msg.jobId);
+        chrome.runtime.sendMessage({
+          action: 'OFFSCREEN_ERROR',
+          jobId: msg.jobId,
+          error: msg.error || 'Download failed'
+        }).catch(() => {});
+      }
+    };
+
+    w.onerror = (err) => {
+      workerAlive = false;
+      const errMsg = err?.message || 'Engine worker crashed';
+      for (const jobId of [...activeJobIds]) {
+        activeJobIds.delete(jobId);
+        chrome.runtime.sendMessage({
+          action: 'OFFSCREEN_ERROR',
+          jobId,
+          error: errMsg
+        }).catch(() => {});
+      }
+      // Crash-only respawn: immediately spin up a fresh worker for future/resumed jobs
+      spawnWorker();
+      sendHeartbeat();
+    };
+  }
+
+  function revokeBlob(jobId) {
+    const url = blobUrls.get(jobId);
+    if (url) {
+      URL.revokeObjectURL(url);
+      blobUrls.delete(jobId);
+    }
+  }
+
+  function sendHeartbeat() {
+    chrome.runtime.sendMessage({
+      action: 'HOST_HEARTBEAT',
+      hostId,
+      hostKind,
+      workerAlive,
+      activeJobIds: Array.from(activeJobIds),
+      ts: Date.now()
+    }).catch(() => {});
+  }
+
+  spawnWorker();
+  sendHeartbeat();
+  const hbTimer = setInterval(() => {
+    if (worker) {
+      try {
+        worker.postMessage({ cmd: 'PING' });
+      } catch {
+        workerAlive = false;
+        spawnWorker();
+      }
+    } else {
+      spawnWorker();
+    }
+    sendHeartbeat();
+  }, HOST_HEARTBEAT.INTERVAL_MS);
+
+  const acceptedTargets = new Set(['engine_host', hostKind === 'offscreen' ? 'offscreen' : 'manager_worker']);
+
+  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    if (!msg || !acceptedTargets.has(msg.target)) return false;
+
+    switch (msg.action) {
+      case 'HOST_PING':
+        sendResponse({
+          ok: true,
+          hostId,
+          hostKind,
+          workerAlive,
+          activeJobIds: Array.from(activeJobIds),
+          ts: Date.now()
+        });
+        return true;
+
+      case 'START_ENGINE_JOB':
+      case 'START_OFFSCREEN_DOWNLOAD':
+      case 'START_WORKER_DOWNLOAD':
+        if (!worker || !workerAlive) spawnWorker();
+        activeJobIds.add(msg.jobId);
+        worker?.postMessage({
+          cmd: 'START_JOB',
+          jobId: msg.jobId,
+          filename: msg.filename,
+          format: msg.format,
+          threads: msg.threads,
+          mediabunnyWorkerUrl
+        });
+        sendResponse({ ok: true, hostId });
+        return true;
+
+      case 'PAUSE_ENGINE_JOB':
+      case 'PAUSE_OFFSCREEN_JOB':
+        worker?.postMessage({ cmd: 'PAUSE_JOB', jobId: msg.jobId });
+        sendResponse({ ok: true });
+        return true;
+
+      case 'RESUME_ENGINE_JOB':
+      case 'RESUME_OFFSCREEN_JOB':
+        worker?.postMessage({ cmd: 'RESUME_JOB', jobId: msg.jobId });
+        sendResponse({ ok: true });
+        return true;
+
+      case 'CANCEL_ENGINE_JOB':
+      case 'CANCEL_OFFSCREEN_JOB':
+        activeJobIds.delete(msg.jobId);
+        worker?.postMessage({ cmd: 'CANCEL_JOB', jobId: msg.jobId });
+        revokeBlob(msg.jobId);
+        sendResponse({ ok: true });
+        return true;
+
+      case 'REVOKE_BLOB_URL':
+        revokeBlob(msg.jobId);
+        sendResponse({ ok: true });
+        return true;
+
+      default:
+        return false;
+    }
+  });
+
+  return {
+    hostId,
+    dispose() {
+      clearInterval(hbTimer);
+      worker?.terminate();
+      worker = null;
+      for (const jobId of [...blobUrls.keys()]) revokeBlob(jobId);
+    }
+  };
+}

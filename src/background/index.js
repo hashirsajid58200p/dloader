@@ -1,18 +1,44 @@
-// Dloader — Background Coordinator (Native Companion + Persistent Browser Fallback + Live Badge + Notifications)
+// Dloader — Background Coordinator (Crash-Safe Storage, Engine Host Supervisor, Live Badge, Notifications)
 
+import { STORAGE_KEYS } from '../shared/constants.js';
 import {
   DEFAULT_SETTINGS,
   createId,
   formatBytes,
   sanitizeFilename
 } from '../shared/schema.js';
+import {
+  addHistoryEntry,
+  clearFinishedJobs,
+  clearHistory,
+  consumeNotificationMeta,
+  deleteJob,
+  findJobByDownloadId,
+  getHistory,
+  getJob,
+  getSettings,
+  listJobs,
+  putJob,
+  saveNotificationMeta,
+  saveSettings,
+  updateJobRecord
+} from '../shared/storage.js';
 import { clearAllSessionRules, clearHeaderRules, registerHeaderRules } from './dnr.js';
 import {
+  ensureEngineHost,
+  ensureManagerTab,
+  getHostHeartbeatState,
+  isHeartbeatFresh,
+  recordHostHeartbeat,
+  sendToEngineHost,
+  startHostWatchdog
+} from './host-manager.js';
+import {
   clearTabMedia,
-  getSettings,
   getTabMedia,
   initSniffer,
   setTabMeta,
+  tabExtractedKey,
   upsertTabMedia
 } from './sniffer.js';
 import { extractYoutubeVideoId, fetchFullYoutubeMedia } from './youtube.js';
@@ -28,60 +54,152 @@ import {
   startNativeDownload
 } from './native.js';
 
-const IS_FIREFOX = typeof __IS_FIREFOX__ !== 'undefined' ? __IS_FIREFOX__ : (typeof chrome.offscreen === 'undefined');
-
-const QUEUE_KEY = 'dloader_queue';
-const HISTORY_KEY = 'dloader_history';
-const SETTINGS_KEY = 'dloader_settings';
-const OFFSCREEN_URL = 'offscreen.html';
-const MANAGER_URL = 'manager.html';
-
-let offscreenCreating = null;
-const notificationPaths = new Map(); // notificationId -> { filePath, downloadId }
+let directPollTimer = null;
 
 initSniffer();
 
-chrome.runtime.onInstalled.addListener(async () => {
-  const existing = await chrome.storage.local.get(SETTINGS_KEY);
-  if (!existing[SETTINGS_KEY]) {
-    await chrome.storage.local.set({ [SETTINGS_KEY]: DEFAULT_SETTINGS });
+// ----- Lifecycle Hooks (Startup, Install, Host Respawn Recovery) -----
+
+async function hasActiveWorkerJobs() {
+  const jobs = await listJobs();
+  return jobs.some(
+    (j) =>
+      j.engine === 'browser' &&
+      j.protocol !== 'direct' &&
+      (j.status === 'downloading' || j.status === 'muxing')
+  );
+}
+
+/**
+ * Recovery pass invoked on browser startup, extension install/update, and engine host respawn.
+ * Phase 1 normalizes orphaned in-flight jobs to `paused` (`recovered: true`) and ensures host/poller liveness;
+ * Phase 5 extends this with OPFS `verifyTail`, validator checks, and header re-registration.
+ */
+async function runRecoveryPass(reason = 'startup') {
+  const jobs = await listJobs();
+  const hostState = await getHostHeartbeatState();
+  const liveWorkerJobs = new Set(
+    isHeartbeatFresh(hostState) ? (hostState?.activeJobIds || []) : []
+  );
+
+  let hasUnfinishedWorkerJobs = false;
+  let hasActiveDirectJobs = false;
+
+  for (const job of jobs) {
+    if (job.status === 'downloading' || job.status === 'muxing') {
+      if (job.engine === 'browser' && job.protocol === 'direct' && job.downloadId != null) {
+        // Reconcile direct browser downloads against chrome.downloads state
+        try {
+          const [dl] = await chrome.downloads.search({ id: job.downloadId });
+          if (dl && dl.state === 'in_progress') {
+            hasActiveDirectJobs = true;
+            continue;
+          }
+          if (dl && dl.state === 'complete') {
+            const sizeBytes = dl.fileSize > 0 ? dl.fileSize : job.totalBytes || job.downloadedBytes;
+            const completed = await updateJob(job.id, {
+              status: 'completed',
+              progress: 100,
+              speedBps: 0,
+              eta: 0,
+              totalBytes: sizeBytes
+            });
+            await clearHeaderRules(job.id);
+            if (completed) await addHistoryEntry(completed);
+            continue;
+          }
+        } catch {
+          // fall through to pause normalization
+        }
+      }
+
+      if (job.engine === 'browser' && job.protocol !== 'direct') {
+        if (liveWorkerJobs.has(job.id)) {
+          hasUnfinishedWorkerJobs = true;
+          continue;
+        }
+        hasUnfinishedWorkerJobs = true;
+      }
+
+      // Crash-only normalization: any orphaned downloading/muxing job transitions cleanly to paused
+      await updateJob(job.id, {
+        status: 'paused',
+        speedBps: 0,
+        eta: 0,
+        recovered: true,
+        error: reason === 'host_respawn' ? 'Engine host restarted — resume to continue' : ''
+      });
+    } else if (job.status === 'paused' && job.engine === 'browser' && job.protocol !== 'direct') {
+      hasUnfinishedWorkerJobs = true;
+    }
+  }
+
+  const updatedJobs = await listJobs();
+  await syncGlobalDownloadBadge(updatedJobs);
+
+  if (hasActiveDirectJobs) {
+    ensureDirectDownloadPoller();
+  }
+  if (hasUnfinishedWorkerJobs && reason !== 'host_respawn') {
+    await ensureEngineHost().catch(() => {});
+  }
+}
+
+async function handleBootstrap(reason) {
+  const existing = await chrome.storage.local.get(STORAGE_KEYS.SETTINGS);
+  if (!existing[STORAGE_KEYS.SETTINGS]) {
+    await chrome.storage.local.set({ [STORAGE_KEYS.SETTINGS]: DEFAULT_SETTINGS });
   }
   await clearAllSessionRules();
-  pingNativeHost(true).catch(() => {});
+  await runRecoveryPass(reason);
+
+  const settings = await getSettings();
+  if (settings.companion_enabled) {
+    pingNativeHost(reason === 'installed')
+      .then((st) => {
+        if (st?.connected) syncPersistedNativeJobs().catch(() => {});
+      })
+      .catch(() => {});
+  }
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  handleBootstrap('installed').catch(() => {});
 });
 
-// Probe Native Companion and restore any persisted resumable jobs on startup
-pingNativeHost(false)
-  .then((st) => {
-    if (st?.connected) syncPersistedNativeJobs().catch(() => {});
+chrome.runtime.onStartup.addListener(() => {
+  handleBootstrap('startup').catch(() => {});
+});
+
+// Start lightweight host heartbeat watchdog while SW is awake
+startHostWatchdog(hasActiveWorkerJobs, async () => {
+  await runRecoveryPass('host_respawn');
+});
+
+// Re-attach direct download poller if SW woke up while direct downloads are in flight
+listJobs()
+  .then((jobs) => {
+    const activeDirect = jobs.some(
+      (j) => j.engine === 'browser' && j.downloadId != null && j.status === 'downloading' && j.progress < 99
+    );
+    if (activeDirect) ensureDirectDownloadPoller();
   })
   .catch(() => {});
 
-// ----- Queue, History & Live Toolbar Progress Badge -----
-
-async function getQueue() {
-  const res = await chrome.storage.session.get(QUEUE_KEY);
-  return Array.isArray(res[QUEUE_KEY]) ? res[QUEUE_KEY] : [];
-}
-
-async function saveQueue(queue) {
-  await chrome.storage.session.set({ [QUEUE_KEY]: queue });
-  await syncGlobalDownloadBadge(queue);
-}
+// ----- Queue Helpers & Live Toolbar Progress Badge -----
 
 async function updateJob(jobId, patch) {
-  const queue = await getQueue();
-  const idx = queue.findIndex((j) => j.id === jobId);
-  if (idx === -1) return null;
-  queue[idx] = { ...queue[idx], ...patch, updatedAt: Date.now() };
-  await saveQueue(queue);
-  return queue[idx];
+  const updated = await updateJobRecord(jobId, patch);
+  if (!updated) return null;
+  const jobs = await listJobs();
+  await syncGlobalDownloadBadge(jobs);
+  return updated;
 }
 
 async function syncGlobalDownloadBadge(queue) {
   try {
     const active = queue.filter((j) => j.status === 'downloading' || j.status === 'muxing');
-    const waiting = queue.filter((j) => j.status === 'waiting');
+    const waiting = queue.filter((j) => j.status === 'waiting' || j.status === 'waiting_network');
     if (active.length > 0) {
       const avg = Math.round(active.reduce((sum, j) => sum + (j.progress || 0), 0) / active.length);
       await chrome.action.setBadgeBackgroundColor({ color: '#F05818' });
@@ -111,7 +229,7 @@ async function flashBadge(text, color) {
     }
     await chrome.action.setBadgeText({ text });
     setTimeout(async () => {
-      const q = await getQueue();
+      const q = await listJobs();
       await syncGlobalDownloadBadge(q);
     }, 4500);
   } catch {
@@ -122,7 +240,9 @@ async function flashBadge(text, color) {
 function sendNotification(title, message, meta = null) {
   if (!chrome.notifications?.create) return;
   const id = createId('notif');
-  if (meta) notificationPaths.set(id, meta);
+  if (meta) {
+    saveNotificationMeta(id, meta).catch(() => {});
+  }
   try {
     chrome.notifications.create(id, {
       type: 'basic',
@@ -137,81 +257,20 @@ function sendNotification(title, message, meta = null) {
 
 if (chrome.notifications?.onClicked) {
   chrome.notifications.onClicked.addListener((notifId) => {
-    const meta = notificationPaths.get(notifId);
-    notificationPaths.delete(notifId);
-    if (!meta) return;
-    if (meta.filePath) {
-      openNativePath(meta.filePath, true);
-    } else if (meta.downloadId) {
-      chrome.downloads.show(meta.downloadId);
-    }
+    consumeNotificationMeta(notifId)
+      .then((meta) => {
+        if (!meta) return;
+        if (meta.filePath) {
+          openNativePath(meta.filePath, true);
+        } else if (meta.downloadId) {
+          chrome.downloads.show(meta.downloadId);
+        }
+      })
+      .catch(() => {});
   });
 }
 
-async function getHistory() {
-  const res = await chrome.storage.local.get(HISTORY_KEY);
-  return Array.isArray(res[HISTORY_KEY]) ? res[HISTORY_KEY] : [];
-}
-
-async function addHistoryEntry(entry) {
-  const history = await getHistory();
-  history.unshift({
-    id: entry.id || createId('hist'),
-    downloadId: entry.downloadId || null,
-    filePath: entry.filePath || '',
-    filename: entry.filename,
-    title: entry.title,
-    quality: entry.quality || '',
-    ext: entry.ext || 'mp4',
-    sizeBytes: entry.sizeBytes || 0,
-    host: entry.host || '',
-    sourceUrl: entry.sourceUrl || '',
-    engine: entry.engine || 'browser',
-    completedAt: Date.now()
-  });
-  if (history.length > 80) history.length = 80;
-  await chrome.storage.local.set({ [HISTORY_KEY]: history });
-}
-
-// ----- Chrome Offscreen & Firefox Persistent Manager Tab -----
-
-async function ensureOffscreenDocument() {
-  if (IS_FIREFOX || !chrome.offscreen) return;
-  const contexts = await chrome.runtime.getContexts({
-    contextTypes: ['OFFSCREEN_DOCUMENT'],
-    documentUrls: [chrome.runtime.getURL(OFFSCREEN_URL)]
-  });
-  if (contexts.length > 0) return;
-
-  if (offscreenCreating) {
-    await offscreenCreating;
-    return;
-  }
-
-  offscreenCreating = chrome.offscreen.createDocument({
-    url: OFFSCREEN_URL,
-    reasons: ['BLOBS', 'DOM_PARSER'],
-    justification: 'Download and remux HLS/DASH and split video+audio streams.'
-  });
-  try {
-    await offscreenCreating;
-  } finally {
-    offscreenCreating = null;
-  }
-}
-
-async function ensureManagerTab(focus = false) {
-  const targetUrl = chrome.runtime.getURL(MANAGER_URL);
-  const existing = await chrome.tabs.query({ url: targetUrl });
-  if (existing.length > 0) {
-    if (focus) await chrome.tabs.update(existing[0].id, { active: true });
-    return existing[0];
-  }
-  const tab = await chrome.tabs.create({ url: targetUrl, active: focus });
-  // Give manager page a moment to mount its message listener
-  await new Promise((r) => setTimeout(r, 450));
-  return tab;
-}
+// ----- Save Processed Blob & Direct Download Poller -----
 
 async function saveProcessedBlob(jobId, { blobUrl, filename, sizeBytes }) {
   try {
@@ -239,20 +298,16 @@ async function saveProcessedBlob(jobId, { blobUrl, filename, sizeBytes }) {
   }
 }
 
-let directPollTimer = null;
-const directSpeedSamples = new Map(); // downloadId -> { bytes, time }
-
 function ensureDirectDownloadPoller() {
   if (directPollTimer) return;
   directPollTimer = setInterval(async () => {
-    const queue = await getQueue();
+    const queue = await listJobs();
     const activeDirect = queue.filter(
       (j) => j.engine === 'browser' && j.downloadId != null && j.status === 'downloading' && j.progress < 99
     );
     if (activeDirect.length === 0) {
       clearInterval(directPollTimer);
       directPollTimer = null;
-      directSpeedSamples.clear();
       return;
     }
 
@@ -266,12 +321,10 @@ function ensureDirectDownloadPoller() {
         const tot = item.totalBytes > 0 ? item.totalBytes : (job.totalBytes || 0);
         const pct = tot > 0 ? Math.min(99, Math.round((recv / tot) * 100)) : job.progress;
 
-        const prev = directSpeedSamples.get(job.downloadId);
         let speedBps = job.speedBps || 0;
-        if (prev && now > prev.time && recv >= prev.bytes) {
-          speedBps = Math.round(((recv - prev.bytes) * 1000) / (now - prev.time));
+        if (job.lastSampleAt && now > job.lastSampleAt && recv >= (job.lastSampleBytes || 0)) {
+          speedBps = Math.round(((recv - (job.lastSampleBytes || 0)) * 1000) / (now - job.lastSampleAt));
         }
-        directSpeedSamples.set(job.downloadId, { bytes: recv, time: now });
 
         const eta = speedBps > 0 && tot > recv ? Math.round((tot - recv) / speedBps) : 0;
         await updateJob(job.id, {
@@ -279,7 +332,9 @@ function ensureDirectDownloadPoller() {
           downloadedBytes: recv,
           totalBytes: tot,
           speedBps,
-          eta
+          eta,
+          lastSampleBytes: recv,
+          lastSampleAt: now
         });
       } catch {
         // ignore transient search errors
@@ -288,7 +343,7 @@ function ensureDirectDownloadPoller() {
   }, 500);
 }
 
-const universalExtractCache = new Map(); // tabId -> lastUrl
+// ----- Companion Job Callbacks (Active Only When settings.companion_enabled === true) -----
 
 function createNativeJobCallbacks(jobId, fallbackFilename, fallbackTotal = 0, fallbackCtx = null) {
   return {
@@ -315,7 +370,6 @@ function createNativeJobCallbacks(jobId, fallbackFilename, fallbackTotal = 0, fa
         fallbackCtx.format.protocol === 'native_mp3' ||
         fallbackCtx.format.protocol === 'native_audio';
       if (isStrictNative) {
-        // Native-only webpage URL cannot be directly fetched by browser fallback without a stream URL
         await updateJob(jobId, {
           status: 'error',
           speedBps: 0,
@@ -354,17 +408,17 @@ function createNativeJobCallbacks(jobId, fallbackFilename, fallbackTotal = 0, fa
 }
 
 async function syncPersistedNativeJobs() {
+  const settings = await getSettings();
+  if (!settings.companion_enabled) return;
+
   const remoteJobs = await fetchNativeJobs();
   if (!remoteJobs) return;
-  const queue = await getQueue();
-  let changed = false;
 
   for (const [jid, rj] of Object.entries(remoteJobs)) {
-    const idx = queue.findIndex((j) => j.id === jid);
-    if (idx === -1) {
-      // Restore jobs persisted across Firefox restart / reboot
+    const existing = await getJob(jid);
+    if (!existing) {
       if (rj.status === 'completed') continue;
-      queue.unshift({
+      await putJob({
         id: jid,
         title: rj.title || rj.filename || 'Video',
         filename: rj.filename || 'video.mp4',
@@ -387,41 +441,34 @@ async function syncPersistedNativeJobs() {
         error: rj.error || '',
         createdAt: Math.round((rj.updatedAt || Date.now() / 1000) * 1000)
       });
-      changed = true;
-    } else {
-      const cur = queue[idx];
-      if (cur.engine === 'native' && (cur.status !== rj.status || cur.progress !== rj.progress)) {
-        queue[idx] = {
-          ...cur,
-          status: rj.status || cur.status,
-          progress: rj.progress ?? cur.progress,
-          speedBps: rj.speedBps ?? 0,
-          eta: rj.eta ?? 0,
-          downloadedBytes: rj.downloadedBytes ?? cur.downloadedBytes,
-          totalBytes: rj.totalBytes || cur.totalBytes,
-          filePath: rj.filePath || cur.filePath,
-          error: rj.error || ''
-        };
-        changed = true;
-      }
+    } else if (existing.engine === 'native' && (existing.status !== rj.status || existing.progress !== rj.progress)) {
+      await updateJob(jid, {
+        status: rj.status || existing.status,
+        progress: rj.progress ?? existing.progress,
+        speedBps: rj.speedBps ?? 0,
+        eta: rj.eta ?? 0,
+        downloadedBytes: rj.downloadedBytes ?? existing.downloadedBytes,
+        totalBytes: rj.totalBytes || existing.totalBytes,
+        filePath: rj.filePath || existing.filePath,
+        error: rj.error || ''
+      });
     }
 
     if (rj.status === 'downloading' || rj.status === 'muxing' || rj.status === 'waiting') {
       attachNativeJobCallbacks(jid, createNativeJobCallbacks(jid, rj.filename || 'video.mp4', rj.totalBytes || 0));
     }
   }
-
-  if (changed) {
-    if (queue.length > 30) queue.length = 30;
-    await saveQueue(queue);
-  }
 }
 
-// ----- Unified Download Dispatcher (Native Companion -> Persistent Browser Fallback) -----
+// ----- Unified Download Dispatcher (Browser Engine Primary; Optional Companion Behind Flag) -----
 
 async function startDownloadJob({ media, format }) {
   const settings = await getSettings();
-  const nativeStatus = await pingNativeHost(false);
+  const companionEnabled = Boolean(settings.companion_enabled);
+  const nativeStatus = companionEnabled
+    ? await pingNativeHost(false)
+    : { connected: false, disabled: true };
+
   const jobId = createId('job');
   const filename = sanitizeFilename(media.title, format.label, format.ext || 'mp4');
 
@@ -431,6 +478,7 @@ async function startDownloadJob({ media, format }) {
     format.protocol === 'native_audio';
 
   const shouldUseNative =
+    companionEnabled &&
     nativeStatus.connected &&
     (isNativeFormat ||
       format.protocol === 'hls' ||
@@ -465,12 +513,9 @@ async function startDownloadJob({ media, format }) {
     createdAt: Date.now()
   };
 
-  const queue = await getQueue();
-  queue.unshift(job);
-  if (queue.length > 30) queue.length = 30;
-  await saveQueue(queue);
+  await putJob(job);
+  await syncGlobalDownloadBadge(await listJobs());
 
-  // Path 1: Native Companion (yt-dlp + ffmpeg + optional aria2c) -> Full speed, zero 403, resumable!
   const browserCtx = { media, format, filename, settings };
   if (shouldUseNative) {
     const targetUrl = isNativeFormat ? (media.sourceUrl || format.url) : format.url;
@@ -491,9 +536,10 @@ async function startDownloadJob({ media, format }) {
     if (started) return { success: true, jobId, engine: 'native' };
   }
 
-  // If format strictly required native companion and companion is offline, give clear actionable error
-  if (isNativeFormat && !nativeStatus.connected) {
-    const errMsg = 'Install Dloader Companion for YouTube HD/4K';
+  if (isNativeFormat && (!companionEnabled || !nativeStatus.connected)) {
+    const errMsg = companionEnabled
+      ? 'Companion offline — cannot download native-only format'
+      : 'Companion disabled (enable companion_enabled in settings for native-only format)';
     await updateJob(jobId, { status: 'error', error: errMsg });
     return { success: false, error: errMsg };
   }
@@ -502,7 +548,6 @@ async function startDownloadJob({ media, format }) {
 }
 
 async function runBrowserDownloadJob(jobId, { media, format, filename, settings }) {
-  // Path 2: Browser Engine (runs inside Firefox/Chrome VPN with exact session cookies & headers!)
   const targetUrls = [format.url, format.audioUrl, media.sourceUrl].filter(Boolean);
   await registerHeaderRules(jobId, targetUrls, media.headers || {});
 
@@ -524,44 +569,26 @@ async function runBrowserDownloadJob(jobId, { media, format, filename, settings 
     return { success: true, jobId, engine: 'browser' };
   }
 
-  // Browser-mode HLS / Split / MP3:
-  // On Firefox, run inside persistent manager.html tab so Firefox's 30s Event Page kill timer NEVER drops it!
-  if (IS_FIREFOX) {
-    try {
-      await ensureManagerTab(false);
-      await chrome.runtime.sendMessage({
-        target: 'manager_worker',
-        action: 'START_WORKER_DOWNLOAD',
+  // Browser-mode HLS / Split / MP3 -> Dedicated Engine Worker inside Chrome Offscreen or Firefox Manager Tab
+  try {
+    await sendToEngineHost(
+      {
+        action: 'START_ENGINE_JOB',
         jobId,
         filename,
         format,
         headers: media.headers || {},
         threads: settings.threads || 8
-      });
-      return { success: true, jobId, engine: 'browser' };
-    } catch (err) {
-      await clearHeaderRules(jobId);
-      await updateJob(jobId, { status: 'error', error: err?.message || 'Worker start failed' });
-      return { success: false, error: err?.message };
-    }
-  }
-
-  // On Chrome, delegate to Offscreen Document
-  try {
-    await ensureOffscreenDocument();
-    await chrome.runtime.sendMessage({
-      target: 'offscreen',
-      action: 'START_OFFSCREEN_DOWNLOAD',
-      jobId,
-      filename,
-      format,
-      headers: media.headers || {},
-      threads: settings.threads || 8
-    });
+      },
+      {
+        ensureAlive: true,
+        onRespawn: () => runRecoveryPass('host_respawn')
+      }
+    );
     return { success: true, jobId, engine: 'browser' };
   } catch (err) {
     await clearHeaderRules(jobId);
-    await updateJob(jobId, { status: 'error', error: err?.message || 'Offscreen processor failed' });
+    await updateJob(jobId, { status: 'error', error: err?.message || 'Engine host failed to start' });
     return { success: false, error: err?.message };
   }
 }
@@ -572,7 +599,6 @@ async function startThumbnailDownload(title, thumb, headers = {}) {
   const filename = sanitizeFilename(title || 'video', thumb.label || 'thumbnail', ext);
   let targetUrl = thumb.url;
 
-  // Verify YouTube maxresdefault exists; fall back to hqdefault if 404
   if (thumb.fallbackUrl && targetUrl.includes('maxresdefault.jpg')) {
     try {
       const head = await fetch(targetUrl, { method: 'HEAD' });
@@ -614,16 +640,11 @@ async function startSubtitleDownload(title, sub) {
 }
 
 function revokeWorkerBlob(jobId) {
-  chrome.runtime.sendMessage({
-    target: IS_FIREFOX ? 'manager_worker' : 'offscreen',
-    action: 'REVOKE_BLOB_URL',
-    jobId
-  }).catch(() => {});
+  sendToEngineHost({ action: 'REVOKE_BLOB_URL', jobId }).catch(() => {});
 }
 
 chrome.downloads.onChanged.addListener(async (delta) => {
-  const queue = await getQueue();
-  const job = queue.find((j) => j.downloadId === delta.id);
+  const job = await findJobByDownloadId(delta.id);
   if (!job) return;
 
   if (delta.state?.current === 'complete') {
@@ -633,6 +654,7 @@ chrome.downloads.onChanged.addListener(async (delta) => {
       status: 'completed',
       progress: 100,
       speedBps: 0,
+      eta: 0,
       totalBytes: sizeBytes
     });
     await clearHeaderRules(job.id);
@@ -645,7 +667,7 @@ chrome.downloads.onChanged.addListener(async (delta) => {
     revokeWorkerBlob(job.id);
   } else if (delta.state?.current === 'interrupted') {
     const err = delta.error?.current || 'Download interrupted';
-    await updateJob(job.id, { status: 'error', speedBps: 0, error: err });
+    await updateJob(job.id, { status: 'error', speedBps: 0, eta: 0, error: err });
     await clearHeaderRules(job.id);
     flashBadge('!', '#DC2626');
     sendNotification('Download failed', `${job.filename}: ${err}`);
@@ -665,10 +687,16 @@ chrome.commands.onCommand.addListener(async (command) => {
 
 async function extractYoutubeBestForTab(tabId, url, videoId, pageResponse = null, playerJsUrl = '') {
   const settings = await getSettings();
-  const nativeMedia = await extractViaNative(url || `https://www.youtube.com/watch?v=${videoId}`, {}, settings.proxyUrl || '');
-  if (nativeMedia) {
-    await upsertTabMedia(tabId, { ...nativeMedia, host: 'youtube.com' });
-    return nativeMedia;
+  if (settings.companion_enabled) {
+    const nativeMedia = await extractViaNative(
+      url || `https://www.youtube.com/watch?v=${videoId}`,
+      {},
+      settings.proxyUrl || ''
+    );
+    if (nativeMedia) {
+      await upsertTabMedia(tabId, { ...nativeMedia, host: 'youtube.com' });
+      return nativeMedia;
+    }
   }
   const fallback = await fetchFullYoutubeMedia(videoId, pageResponse, playerJsUrl);
   if (fallback) {
@@ -679,11 +707,17 @@ async function extractYoutubeBestForTab(tabId, url, videoId, pageResponse = null
 
 async function triggerUniversalNativeExtract(tabId, pageUrl, force = false) {
   if (tabId == null || !pageUrl || !pageUrl.startsWith('http')) return;
-  if (extractYoutubeVideoId(pageUrl)) return; // YouTube handled separately
-  if (!force && universalExtractCache.get(tabId) === pageUrl) return;
-  universalExtractCache.set(tabId, pageUrl);
-
   const settings = await getSettings();
+  if (!settings.companion_enabled) return;
+  if (extractYoutubeVideoId(pageUrl)) return;
+
+  const key = tabExtractedKey(tabId);
+  if (!force) {
+    const prev = await chrome.storage.session.get(key);
+    if (prev[key] === pageUrl) return;
+  }
+  await chrome.storage.session.set({ [key]: pageUrl });
+
   const status = await pingNativeHost(false);
   if (!status?.connected) return;
 
@@ -696,10 +730,18 @@ async function triggerUniversalNativeExtract(tabId, pageUrl, force = false) {
 // ----- Runtime Message Router -----
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (!msg || msg.target === 'offscreen' || msg.target === 'manager_worker') return false;
+  if (!msg || msg.target === 'offscreen' || msg.target === 'manager_worker' || msg.target === 'engine_host') {
+    return false;
+  }
 
   (async () => {
     switch (msg.action) {
+      case 'HOST_HEARTBEAT': {
+        await recordHostHeartbeat(msg);
+        sendResponse({ ok: true });
+        return;
+      }
+
       case 'PAGE_META_UPDATE': {
         if (sender.tab?.id != null) {
           const pUrl = msg.pageUrl || sender.tab.url;
@@ -744,7 +786,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case 'CLEAR_TAB_MEDIA': {
         if (sender.tab?.id != null) {
           await clearTabMedia(sender.tab.id);
-          await chrome.storage.session.remove([`split_yt_${sender.tab.id}`, `split_meta_${sender.tab.id}`]);
           if (msg.url) await setTabMeta(sender.tab.id, { pageUrl: msg.url });
         }
         sendResponse({ ok: true });
@@ -767,7 +808,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           await extractYoutubeBestForTab(tabId, sender.tab?.url, ytVid);
           media = await getTabMedia(tabId);
         }
-        const queue = await getQueue();
+        const queue = await listJobs();
         const activeJobs = queue.filter((j) => j.status === 'downloading' || j.status === 'muxing' || j.status === 'paused');
         sendResponse({ media, activeJobs });
         return;
@@ -775,19 +816,26 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       case 'GET_TAB_STATE': {
         const tabId = msg.tabId;
-        await syncPersistedNativeJobs().catch(() => {});
-        const [media, queue, history, settings, nativeStatus] = await Promise.all([
+        const settings = await getSettings();
+        if (settings.companion_enabled) {
+          await syncPersistedNativeJobs().catch(() => {});
+        }
+        const [media, queue, history, nativeStatus] = await Promise.all([
           getTabMedia(tabId),
-          getQueue(),
+          listJobs(),
           getHistory(),
-          getSettings(),
-          pingNativeHost(false)
+          settings.companion_enabled ? pingNativeHost(false) : Promise.resolve({ connected: false, disabled: true })
         ]);
         sendResponse({ media, queue, history, settings, nativeStatus });
         return;
       }
 
       case 'PING_NATIVE': {
+        const settings = await getSettings();
+        if (!settings.companion_enabled) {
+          sendResponse({ ok: true, nativeStatus: { connected: false, disabled: true } });
+          return;
+        }
         const nativeStatus = await pingNativeHost(true);
         sendResponse({ ok: true, nativeStatus });
         return;
@@ -858,19 +906,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       case 'PAUSE_JOB': {
-        const queue = await getQueue();
-        const job = queue.find((j) => j.id === msg.jobId);
+        const job = await getJob(msg.jobId);
         if (job) {
           if (job.engine === 'native') {
             await pauseNativeDownload(job.id);
           } else if (job.protocol === 'direct' && job.downloadId) {
             await chrome.downloads.pause(job.downloadId).catch(() => {});
           } else {
-            chrome.runtime.sendMessage({
-              target: IS_FIREFOX ? 'manager_worker' : 'offscreen',
-              action: 'PAUSE_OFFSCREEN_JOB',
-              jobId: job.id
-            }).catch(() => {});
+            sendToEngineHost({ action: 'PAUSE_ENGINE_JOB', jobId: job.id }).catch(() => {});
           }
           await updateJob(job.id, { status: 'paused', speedBps: 0, eta: 0, error: '' });
         }
@@ -879,8 +922,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       case 'RESUME_JOB': {
-        const queue = await getQueue();
-        const job = queue.find((j) => j.id === msg.jobId);
+        const job = await getJob(msg.jobId);
         if (job) {
           if (job.engine === 'native') {
             const settings = await getSettings();
@@ -915,12 +957,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           } else {
             if (job.protocol === 'direct' && job.downloadId) {
               await chrome.downloads.resume(job.downloadId).catch(() => {});
+              ensureDirectDownloadPoller();
             } else {
-              chrome.runtime.sendMessage({
-                target: IS_FIREFOX ? 'manager_worker' : 'offscreen',
-                action: 'RESUME_OFFSCREEN_JOB',
-                jobId: job.id
-              }).catch(() => {});
+              sendToEngineHost({ action: 'RESUME_ENGINE_JOB', jobId: job.id }).catch(() => {});
             }
             await updateJob(job.id, { status: 'downloading', error: '' });
           }
@@ -930,31 +969,25 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       case 'CANCEL_JOB': {
-        const queue = await getQueue();
-        const job = queue.find((j) => j.id === msg.jobId);
+        const job = await getJob(msg.jobId);
         if (job) {
           if (job.engine === 'native') {
             cancelNativeDownload(job.id);
           } else {
             if (job.downloadId) await chrome.downloads.cancel(job.downloadId).catch(() => {});
-            chrome.runtime.sendMessage({
-              target: IS_FIREFOX ? 'manager_worker' : 'offscreen',
-              action: 'CANCEL_OFFSCREEN_JOB',
-              jobId: job.id
-            }).catch(() => {});
+            sendToEngineHost({ action: 'CANCEL_ENGINE_JOB', jobId: job.id }).catch(() => {});
             await clearHeaderRules(job.id);
           }
-          await saveQueue(queue.filter((j) => j.id !== job.id));
+          await deleteJob(job.id);
+          await syncGlobalDownloadBadge(await listJobs());
         }
         sendResponse({ ok: true });
         return;
       }
 
       case 'RETRY_JOB': {
-        const queue = await getQueue();
-        const job = queue.find((j) => j.id === msg.jobId);
+        const job = await getJob(msg.jobId);
         if (job && job.engine === 'native') {
-          // Resume from preserved staging checkpoint instead of wiping progress!
           const settings = await getSettings();
           const resumed = await resumeNativeDownload(
             job.id,
@@ -985,7 +1018,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           }
         }
         if (job && job.media && job.format) {
-          await saveQueue(queue.filter((j) => j.id !== job.id));
+          await deleteJob(job.id);
           const res = await startDownloadJob({ media: job.media, format: job.format });
           sendResponse(res);
           return;
@@ -995,18 +1028,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       case 'CLEAR_COMPLETED_QUEUE': {
-        const queue = await getQueue();
-        const toRemove = queue.filter((j) => j.status === 'completed' || j.status === 'error');
-        for (const j of toRemove) {
+        const removed = await clearFinishedJobs();
+        for (const j of removed) {
           if (j.engine === 'native') cancelNativeDownload(j.id);
         }
-        await saveQueue(queue.filter((j) => j.status === 'downloading' || j.status === 'paused' || j.status === 'muxing' || j.status === 'waiting'));
+        await syncGlobalDownloadBadge(await listJobs());
         sendResponse({ ok: true });
         return;
       }
 
       case 'CLEAR_HISTORY': {
-        await chrome.storage.local.set({ [HISTORY_KEY]: [] });
+        await clearHistory();
         sendResponse({ ok: true });
         return;
       }
@@ -1032,9 +1064,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       case 'SAVE_SETTINGS': {
-        const prev = await getSettings();
-        const next = { ...prev, ...(msg.patch || {}) };
-        await chrome.storage.local.set({ [SETTINGS_KEY]: next });
+        const next = await saveSettings(msg.patch || {});
         sendResponse({ ok: true, settings: next });
         return;
       }
@@ -1067,6 +1097,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         await updateJob(msg.jobId, {
           status: 'error',
           speedBps: 0,
+          eta: 0,
           error: msg.error || 'Download failed'
         });
         await clearHeaderRules(msg.jobId);

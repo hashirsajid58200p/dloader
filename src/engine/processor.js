@@ -176,7 +176,7 @@ async function downloadHlsTrack(playlistUrl, state, threads, onProgress) {
 
   let initChunk = null;
   if (parsed.initMapUrl) {
-    const initBuf = await fetchWithRetry(parsed.initMapUrl, state);
+    const initBuf = /** @type {ArrayBuffer} */ (await fetchWithRetry(parsed.initMapUrl, state));
     initChunk = new Uint8Array(initBuf);
   }
 
@@ -191,7 +191,7 @@ async function downloadHlsTrack(playlistUrl, state, threads, onProgress) {
 
   async function getCryptoKey(uri) {
     if (keyCache.has(uri)) return keyCache.get(uri);
-    const keyBuf = await fetchWithRetry(uri, state);
+    const keyBuf = /** @type {ArrayBuffer} */ (await fetchWithRetry(uri, state));
     const cryptoKey = await crypto.subtle.importKey('raw', keyBuf, { name: 'AES-CBC' }, false, ['decrypt']);
     keyCache.set(uri, cryptoKey);
     return cryptoKey;
@@ -207,7 +207,7 @@ async function downloadHlsTrack(playlistUrl, state, threads, onProgress) {
       if (idx >= total) return;
 
       const seg = parsed.segments[idx];
-      const rawBuf = await fetchWithRetry(seg.url, state);
+      const rawBuf = /** @type {ArrayBuffer} */ (await fetchWithRetry(seg.url, state));
       let chunk = new Uint8Array(rawBuf);
 
       if (seg.key && seg.key.method === 'AES-128' && seg.key.uri) {
@@ -356,8 +356,13 @@ async function mergeVideoAndAudio(videoBlob, audioBlob, preferredExt = 'mp4') {
   };
 }
 
-export async function runProcessorJob({ jobId, filename, format, threads }, callbacks) {
-  ensureWorkerUrl();
+export async function runProcessorJob({ jobId, filename, format, threads, skipObjectUrl = false, workerUrl = '' }, callbacks) {
+  if (workerUrl) {
+    globalThis[Symbol.for('mediabunny:workerUrl')] = workerUrl;
+    workerUrlConfigured = true;
+  } else {
+    ensureWorkerUrl();
+  }
   const { onProgress, onReadyForSave, onError } = callbacks;
   const state = {
     paused: false,
@@ -480,9 +485,13 @@ export async function runProcessorJob({ jobId, filename, format, threads }, call
 
     if (state.canceled) return;
 
-    const blobUrl = URL.createObjectURL(finalBlob);
-    blobUrls.set(jobId, blobUrl);
-    await onReadyForSave(jobId, { blobUrl, filename: finalFilename, sizeBytes: finalBlob.size });
+    if (skipObjectUrl) {
+      await onReadyForSave(jobId, { blob: finalBlob, filename: finalFilename, sizeBytes: finalBlob.size });
+    } else {
+      const blobUrl = URL.createObjectURL(finalBlob);
+      blobUrls.set(jobId, blobUrl);
+      await onReadyForSave(jobId, { blobUrl, filename: finalFilename, sizeBytes: finalBlob.size });
+    }
   } catch (err) {
     if (!state.canceled) {
       await onError(jobId, err?.message || 'Download failed');
