@@ -546,7 +546,7 @@ export class DurableJobStore {
       });
     }
 
-    const sizeMatches = record.totalSize == null || totalBytesVerified === record.totalSize;
+    const sizeMatches = record.layout !== 'range' || record.totalSize == null || totalBytesVerified === record.totalSize;
     return {
       ok: missingIndices.length === 0 && corruptIndices.length === 0 && sizeMatches && record.chunks.length > 0,
       verifiedCount,

@@ -18,6 +18,7 @@ import { classifyStorageError, DloaderError, ERROR_CODES } from '../shared/error
 
 export const OPFS_STAGING_ROOT = 'dloader-staging';
 export const RANGE_PAYLOAD_FILENAME = 'payload.bin';
+export const ASSEMBLED_OUTPUT_FILENAME = 'assembled.out';
 
 /**
  * @typedef {Object} SyncAccessHandleLike
@@ -344,6 +345,71 @@ export class OpfsStagingStore {
           // ignore
         }
       }
+    }
+  }
+
+  /**
+   * Read an exact byte slice `[offset, offset + length)` from a staged segment file.
+   * Used by the constant-RAM MediaBunny CustomSource reader.
+   * @param {string} jobId
+   * @param {string} fileName
+   * @param {number} offset
+   * @param {number} length
+   * @returns {Promise<Uint8Array>}
+   */
+  async readSegmentSlice(jobId, fileName, offset, length) {
+    if (length <= 0) return new Uint8Array(0);
+    /** @type {SyncAccessHandleLike | null} */
+    let handle = null;
+    try {
+      const dir = await this.getJobDir(jobId, false);
+      const fh = await dir.getFileHandle(fileName, { create: false });
+      handle = await fh.createSyncAccessHandle();
+      const total = handle.getSize();
+      if (offset >= total) return new Uint8Array(0);
+      const readable = Math.min(length, total - offset);
+      const out = new Uint8Array(readable);
+      let pos = 0;
+      while (pos < readable) {
+        const view = pos === 0 ? out : out.subarray(pos);
+        const n = handle.read(view, { at: offset + pos });
+        if (n <= 0) break;
+        pos += n;
+      }
+      return pos === readable ? out : out.subarray(0, pos);
+    } catch (err) {
+      throw classifyStorageError(err, `OPFS readSegmentSlice failed (${jobId}/${fileName} @ ${offset})`);
+    } finally {
+      if (handle) {
+        try {
+          handle.close();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  /**
+   * Open a standalone FileSystemSyncAccessHandle for a named output file (e.g. `assembled.out`)
+   * inside the job staging directory. Caller is responsible for flushing and closing it.
+   * @param {string} jobId
+   * @param {string} fileName
+   * @param {{ truncateZero?: boolean }} [opts]
+   * @returns {Promise<SyncAccessHandleLike>}
+   */
+  async openNamedSyncHandle(jobId, fileName, opts = {}) {
+    try {
+      const dir = await this.getJobDir(jobId, true);
+      const fh = await dir.getFileHandle(fileName, { create: true });
+      const handle = await fh.createSyncAccessHandle();
+      if (opts.truncateZero) {
+        handle.truncate(0);
+        handle.flush();
+      }
+      return handle;
+    } catch (err) {
+      throw classifyStorageError(err, `OPFS openNamedSyncHandle failed (${jobId}/${fileName})`);
     }
   }
 

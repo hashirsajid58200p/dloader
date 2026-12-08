@@ -27,7 +27,7 @@ export const ALLOWED_TRANSITIONS = Object.freeze({
   waiting_network: ['downloading', 'paused', 'needs_refresh', 'failed'],
   needs_refresh: ['downloading', 'paused', 'waiting_network', 'failed'],
   verifying: ['downloading', 'assembling', 'handoff', 'paused', 'failed'],
-  assembling: ['handoff', 'paused', 'failed'],
+  assembling: ['handoff', 'paused', 'failed', 'verifying', 'downloading'],
   handoff: ['done', 'failed', 'paused', 'verifying', 'downloading'],
   done: ['failed'], // e.g. final_file_missing if user deleted file later
   failed: ['queued', 'downloading', 'paused', 'needs_refresh']
