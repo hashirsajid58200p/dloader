@@ -32,3 +32,5 @@ All notable changes to Dloader are documented in this file.
 - Added IDM-style manager UI: segmented chunk map (journal view), per-job and global canvas speed graphs with persisted 5s downsampled history, per-job connection/speed controls, global speed limit / threads / auto-resume, typed error reasons with suggested actions, and shared job-card rendering reused by the compact popup queue.
 - Extended chaos harness with Phase 7 matrix (`--matrix phase7` / `randomized`), new faults (`window-close`, `host-respawn`, `slow`, `http-503`, `disk-quota`), `split` + `direct-large` download types, baseline comparison stats, engine-host warm-up, and `sendToEngineHost` timeout.
 - Documented chaos reproduction commands in README; power-loss protocol remains in `docs/testing/POWER_LOSS.md`.
+- Rewrote README problem-first with the reliability promise, Phase 7 benchmark table (528/528 vs 42.5% baseline), demo plan, and honest limits.
+- Added `docs/architecture.md`, `docs/browsers.md`, `docs/store-build.md` (`STORE_BUILD` sketch, still off), and `docs/phases/PHASE_8.md` release checklist.
