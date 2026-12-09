@@ -18,6 +18,21 @@ const IS_FIREFOX = typeof __IS_FIREFOX__ !== 'undefined'
   : (typeof chrome !== 'undefined' && typeof chrome.offscreen === 'undefined');
 
 /**
+ * Only CDN / media hosts should get Referer injection. Never attach rules to youtube.com itself —
+ * that breaks Innertube / player API calls from the extension background.
+ * @param {string} host
+ */
+function isMediaCdnHost(host) {
+  const h = String(host || '').toLowerCase();
+  if (!h) return false;
+  if (h === 'youtube.com' || h === 'www.youtube.com' || h === 'm.youtube.com' || h === 'youtu.be') {
+    return false;
+  }
+  if (h.endsWith('.youtube.com') && !h.includes('googlevideo')) return false;
+  return true;
+}
+
+/**
  * Live hostname → { referer?, origin? } used by the Firefox webRequestBlocking injector.
  * Kept in sync with registerHeaderRules / clearHeaderRules / clearAllSessionRules.
  * @type {Map<string, { referer: string, origin: string }>}
@@ -98,13 +113,13 @@ async function hydrateDomainHeadersFromJobs() {
       const referer = headers.referer || headers.Referer || '';
       const origin = headers.origin || headers.Origin || '';
       if (!referer && !origin) continue;
-      const urls = [job.format?.url, job.format?.audioUrl, job.sourceUrl].filter(Boolean);
+      const urls = [job.format?.url, job.format?.audioUrl].filter(Boolean);
       /** @type {string[]} */
       const domains = [];
       for (const raw of urls) {
         try {
           const host = new URL(String(raw)).hostname;
-          if (host) domains.push(host);
+          if (host && isMediaCdnHost(host)) domains.push(host);
         } catch {
           // ignore
         }
@@ -159,6 +174,10 @@ export function ensureFirefoxHeaderInjector() {
       ['blocking', 'requestHeaders']
     );
     firefoxInjectorInstalled = true;
+    // Drop any stale youtube.com entries from earlier builds that poisoned Innertube.
+    for (const host of [...domainHeaderMap.keys()]) {
+      if (!isMediaCdnHost(host)) domainHeaderMap.delete(host);
+    }
     hydrateDomainHeadersFromJobs().catch(() => {});
   } catch (err) {
     console.warn('Dloader Firefox header injector failed to install:', err);
@@ -186,7 +205,7 @@ export async function registerHeaderRules(jobId, urls, headers = {}) {
     if (!raw) continue;
     try {
       const host = new URL(raw).hostname;
-      if (host) domains.add(host);
+      if (host && isMediaCdnHost(host)) domains.add(host);
     } catch {
       // ignore invalid url
     }

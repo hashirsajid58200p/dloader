@@ -544,15 +544,13 @@ export async function fetchFullYoutubeMedia(videoId, pageResponse = null, player
   const collected = [];
   if (pageResponse) collected.push(pageResponse);
 
-  // Query alternative Innertube clients (first one that yields HD/UHD adaptive direct URLs wins quickly!)
-  for (const clientDef of INNERTUBE_CLIENTS) {
-    const data = await queryInnertubeClient(videoId, clientDef);
-    if (!data) continue;
-    collected.push(data);
-    const adaptiveDirect = (data.streamingData?.adaptiveFormats || []).filter((f) => f.url && (f.height || 0) >= 720);
-    if (adaptiveDirect.length >= 2) {
-      break;
-    }
+  // Query Innertube clients in parallel — sequential 4×7s timeouts left the UI stuck on
+  // "Scanning video qualities…" / "No videos detected" on slow Firefox temp-addon loads.
+  const results = await Promise.all(
+    INNERTUBE_CLIENTS.map((clientDef) => queryInnertubeClient(videoId, clientDef).catch(() => null))
+  );
+  for (const data of results) {
+    if (data) collected.push(data);
   }
 
   return await buildYoutubeMediaFromResponses(videoId, collected, playerJsUrl);

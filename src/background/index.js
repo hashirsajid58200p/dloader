@@ -649,7 +649,8 @@ async function startDownloadJob({ media, format, tabId = null }) {
 
 async function runBrowserDownloadJob(jobId, { media, format, filename, settings }) {
   const headers = sanitizeHeadersForPersistence(media.headers || {});
-  const targetUrls = [format.url, format.audioUrl, media.sourceUrl].filter(Boolean);
+  // Only media CDN URLs — never the watch page host (would break YouTube Innertube detection).
+  const targetUrls = [format.url, format.audioUrl].filter(Boolean);
   // DNR session rules do not survive browser restart — always (re)register at start/resume
   await clearHeaderRules(jobId);
   await registerHeaderRules(jobId, targetUrls, headers);
@@ -780,7 +781,7 @@ async function resumeBrowserJob(jobId, opts = {}) {
     }
   }
 
-  const targetUrls = [newUrl, newAudioUrl, job.sourceUrl].filter(Boolean);
+  const targetUrls = [newUrl, newAudioUrl].filter(Boolean);
   await clearHeaderRules(jobId);
   await registerHeaderRules(jobId, targetUrls, headers);
 
@@ -1115,8 +1116,23 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (settings.companion_enabled) {
           await syncPersistedNativeJobs().catch(() => {});
         }
-        const [media, queue, history, nativeStatus, recoveryBanner] = await Promise.all([
-          getTabMedia(tabId),
+        let media = await getTabMedia(tabId);
+        try {
+          const tab = tabId != null ? await chrome.tabs.get(tabId) : null;
+          const ytVid = extractYoutubeVideoId(tab?.url || '');
+          const needsYt = Boolean(
+            ytVid &&
+              (media.length === 0 ||
+                (media[0]?.formats || []).filter((f) => f.hasVideo !== false).length <= 1)
+          );
+          if (needsYt && tabId != null) {
+            await extractYoutubeBestForTab(tabId, tab?.url || '', ytVid);
+            media = await getTabMedia(tabId);
+          }
+        } catch {
+          // ignore tab access errors
+        }
+        const [queue, history, nativeStatus, recoveryBanner] = await Promise.all([
           listJobs(),
           getHistory(),
           settings.companion_enabled ? pingNativeHost(false) : Promise.resolve({ connected: false, disabled: true }),

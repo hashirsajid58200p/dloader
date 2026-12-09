@@ -86,7 +86,9 @@ describe('engine host supervisor & heartbeat freshness', () => {
     const state = await getHostHeartbeatState();
     assert.equal(isHeartbeatFresh(state, now + 4000), true);
     assert.equal(isHeartbeatFresh(state, now + 20000), false);
-    assert.equal(isHeartbeatFresh({ ...state, workerAlive: false }, now + 1000), false);
+    // Host tab can answer ping while the worker is still booting — still fresh.
+    assert.equal(isHeartbeatFresh({ ...state, workerAlive: false }, now + 1000), true);
+    assert.equal(isHeartbeatFresh(null, now), false);
   });
 
   it('spawns Chrome offscreen host when missing and respawns when forced after death', async () => {

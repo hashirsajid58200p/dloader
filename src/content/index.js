@@ -626,6 +626,7 @@ import {
     popoverOpen = !popoverOpen;
     if (popoverOpen) {
       renderPopoverContent(); // Show instant state or spinner
+      reportScrapedYoutubeIfNeeded();
       const resp = await safeSendMessage({ action: 'GET_MY_TAB_MEDIA' });
       if (resp?.media && resp.media.length > 0) {
         currentMedia = resp.media[0];
@@ -1078,6 +1079,88 @@ import {
     }
   }
 
+  /**
+   * Fallback when MAIN-world page-hook misses ytInitialPlayerResponse (common after
+   * temporary-addon reload / late inject). Scrape embedded JSON from page scripts.
+   */
+  function scrapeYoutubePlayerResponseFromDom() {
+    if (!isYoutubeOpenVideoPage()) return null;
+    try {
+      const vid = new URL(window.location.href).searchParams.get('v')
+        || (window.location.pathname.startsWith('/shorts/')
+          ? window.location.pathname.split('/')[2]
+          : null);
+      if (!vid) return null;
+
+      const scripts = document.querySelectorAll('script');
+      for (const el of scripts) {
+        const text = el.textContent || '';
+        if (!text.includes('ytInitialPlayerResponse')) continue;
+        const marker = 'ytInitialPlayerResponse';
+        const idx = text.indexOf(marker);
+        if (idx < 0) continue;
+        const eq = text.indexOf('=', idx + marker.length);
+        if (eq < 0) continue;
+        let i = eq + 1;
+        while (i < text.length && /\s/.test(text[i])) i++;
+        if (text[i] !== '{') continue;
+        let depth = 0;
+        let end = -1;
+        for (let j = i; j < text.length; j++) {
+          const ch = text[j];
+          if (ch === '{') depth++;
+          else if (ch === '}') {
+            depth--;
+            if (depth === 0) {
+              end = j + 1;
+              break;
+            }
+          }
+        }
+        if (end < 0) continue;
+        try {
+          const data = JSON.parse(text.slice(i, end));
+          if (data?.videoDetails?.videoId === vid && data?.streamingData) {
+            return {
+              videoId: vid,
+              playerJsUrl: document.querySelector('script[src*="/base.js"]')?.getAttribute('src') || '',
+              playerResponse: {
+                videoDetails: {
+                  videoId: data.videoDetails.videoId,
+                  title: data.videoDetails.title,
+                  lengthSeconds: data.videoDetails.lengthSeconds,
+                  thumbnail: data.videoDetails.thumbnail
+                },
+                streamingData: {
+                  formats: data.streamingData.formats || [],
+                  adaptiveFormats: data.streamingData.adaptiveFormats || [],
+                  hlsManifestUrl: data.streamingData.hlsManifestUrl || ''
+                },
+                captions: data.captions || null
+              }
+            };
+          }
+        } catch {
+          // try next script
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  function reportScrapedYoutubeIfNeeded() {
+    const scraped = scrapeYoutubePlayerResponseFromDom();
+    if (!scraped?.videoId) return;
+    safeSendMessage({
+      action: 'REPORT_YOUTUBE_RAW',
+      videoId: scraped.videoId,
+      playerJsUrl: scraped.playerJsUrl || '',
+      playerResponse: scraped.playerResponse
+    });
+  }
+
   // ----- Bridge MAIN-world page-hook messages -----
   window.addEventListener('message', (event) => {
     if (event.source !== window || !event.data?.type) return;
@@ -1088,6 +1171,7 @@ import {
       dismissedForUrl = '';
       removeFloatingWidget();
       safeSendMessage({ action: 'CLEAR_TAB_MEDIA', url: event.data.payload?.url || window.location.href });
+      setTimeout(reportScrapedYoutubeIfNeeded, 600);
       return;
     }
 
@@ -1121,6 +1205,9 @@ import {
       inlineButtonEnabled = res?.dloader_settings?.inlineButton ?? DEFAULT_SETTINGS.inlineButton;
       skipAdVideos = res?.dloader_settings?.skipAdVideos ?? DEFAULT_SETTINGS.skipAdVideos;
       scanAndReportPage();
+      reportScrapedYoutubeIfNeeded();
+      setTimeout(reportScrapedYoutubeIfNeeded, 800);
+      setTimeout(reportScrapedYoutubeIfNeeded, 2000);
     });
 
     chrome.storage.onChanged.addListener((changes, area) => {
