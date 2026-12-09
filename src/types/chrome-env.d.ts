@@ -57,6 +57,17 @@ declare namespace chrome {
     function update(tabId: number, updateProperties: { active?: boolean }): Promise<any>;
     function get(tabId: number): Promise<{ id?: number; url?: string }>;
     function sendMessage(tabId: number, message: any): Promise<any>;
+    function remove(tabIds: number | number[]): Promise<void>;
+  }
+
+  namespace webRequest {
+    const onBeforeSendHeaders: {
+      addListener(
+        cb: (details: any) => any,
+        filter: Record<string, any>,
+        extraInfoSpec?: string[]
+      ): void;
+    };
   }
 
   namespace downloads {
