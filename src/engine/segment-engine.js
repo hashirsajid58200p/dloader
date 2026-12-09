@@ -639,12 +639,16 @@ export class SegmentDownloadEngine {
    * @returns {Promise<{ totalSize: number | null, resumable: boolean }>}
    */
   async _probeDirectTrack(url, signal) {
+    const ac = new AbortController();
+    const onParent = () => ac.abort();
+    signal.addEventListener('abort', onParent, { once: true });
+    const timer = setTimeout(() => ac.abort(), 12000);
     try {
       const resp = await this._fetch(url, {
         method: 'GET',
         headers: { Range: 'bytes=0-0' },
         credentials: 'include',
-        signal
+        signal: ac.signal
       });
       await resp.body?.cancel().catch(() => {});
       if (resp.status === 403 || resp.status === 410) {
@@ -665,6 +669,9 @@ export class SegmentDownloadEngine {
     } catch (err) {
       if (err instanceof DloaderError) throw err;
       throw new DloaderError(ERROR_CODES.NETWORK_OFFLINE, `Track probe failed: ${/** @type {any} */ (err)?.message || err}`);
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onParent);
     }
   }
 

@@ -143,31 +143,35 @@ export async function ensureEngineHost(opts = {}) {
 
     if (creatingHostPromise) {
       await creatingHostPromise;
-      return true;
-    }
+      // Do not assume ready — fall through and ping (avoids false-ready races).
+    } else {
+      creatingHostPromise = (async () => {
+        if (IS_FIREFOX) {
+          // Firefox engine host IS the Manager tab. Open it and give the bridge time
+          // to acquire the Web Lock + spawn the worker (temporary add-ons are slower).
+          await ensureManagerTab(true);
+          await new Promise((r) => setTimeout(r, 900));
+        } else {
+          await ensureOffscreenHost(forceRespawn);
+        }
+      })();
 
-    creatingHostPromise = (async () => {
-      if (IS_FIREFOX) {
-        await ensureManagerTab(false);
-      } else {
-        await ensureOffscreenHost(forceRespawn);
+      try {
+        await creatingHostPromise;
+      } finally {
+        creatingHostPromise = null;
       }
-    })();
-
-    try {
-      await creatingHostPromise;
-    } finally {
-      creatingHostPromise = null;
     }
 
     // Verify new host responds to ping (retry briefly while worker initializes)
-    for (let attempt = 0; attempt < 6; attempt++) {
+    const pingAttempts = IS_FIREFOX ? 12 : 6;
+    for (let attempt = 0; attempt < pingAttempts; attempt++) {
       const pong = await pingEngineHost(800);
       if (pong) {
         if (onRespawn) await onRespawn();
         return true;
       }
-      await new Promise((r) => setTimeout(r, 200));
+      await new Promise((r) => setTimeout(r, 250));
     }
 
     return false;

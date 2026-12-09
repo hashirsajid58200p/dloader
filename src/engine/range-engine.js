@@ -302,21 +302,49 @@ export class RangeDownloadEngine {
    * }>}
    */
   async probeUrl(url, signal) {
+    const PROBE_TIMEOUT_MS = 12000;
     let attempts = 0;
     while (attempts < 5) {
       if (signal.aborted) throw new DloaderError(ERROR_CODES.CANCELLED, 'Aborted');
       attempts++;
 
+      /** @param {AbortSignal} parent */
+      const withTimeout = (parent) => {
+        const ac = new AbortController();
+        const onParent = () => ac.abort();
+        parent.addEventListener('abort', onParent, { once: true });
+        const timer = setTimeout(() => ac.abort(), PROBE_TIMEOUT_MS);
+        return {
+          signal: ac.signal,
+          clear() {
+            clearTimeout(timer);
+            parent.removeEventListener('abort', onParent);
+          }
+        };
+      };
+
       // 1. Cheap HEAD probe first
       let headResp = null;
+      const headGate = withTimeout(signal);
       try {
-        headResp = await this._fetch(url, { method: 'HEAD', credentials: 'include', signal });
+        headResp = await this._fetch(url, {
+          method: 'HEAD',
+          credentials: 'include',
+          signal: headGate.signal
+        });
       } catch (err) {
+        headGate.clear();
         if (signal.aborted) throw new DloaderError(ERROR_CODES.CANCELLED, 'Aborted');
-        if (attempts >= 2) throw err;
+        if (attempts >= 2) {
+          throw new DloaderError(
+            ERROR_CODES.NETWORK_OFFLINE,
+            `Probe timed out or failed talking to media host (${err?.message || 'network error'})`
+          );
+        }
         await abortableSleep(400 * attempts, signal);
         continue;
       }
+      headGate.clear();
 
       if (headResp.status === 403 || headResp.status === 410) {
         throw new DloaderError(ERROR_CODES.URL_EXPIRED, `Probe failed with HTTP ${headResp.status}`);
@@ -346,22 +374,18 @@ export class RangeDownloadEngine {
       }
 
       // 2. Fallback: GET with Range: bytes=0-0 (definitively proves 206 vs 200)
-      const probeAc = new AbortController();
-      const onParentAbort = () => probeAc.abort();
-      signal.addEventListener('abort', onParentAbort, { once: true });
+      const getGate = withTimeout(signal);
       try {
         const getResp = await this._fetch(url, {
           method: 'GET',
           credentials: 'include',
           headers: { Range: 'bytes=0-0' },
-          signal: probeAc.signal
+          signal: getGate.signal
         });
         if (getResp.status === 403 || getResp.status === 410) {
-          probeAc.abort();
           throw new DloaderError(ERROR_CODES.URL_EXPIRED, `Probe failed with HTTP ${getResp.status}`);
         }
         if (getResp.status === 429 || getResp.status === 503) {
-          probeAc.abort();
           const waitMs = parseRetryAfterMs(getResp.headers.get('retry-after'), 1500);
           await abortableSleep(waitMs, signal);
           continue;
@@ -391,7 +415,6 @@ export class RangeDownloadEngine {
         const clRaw = getResp.headers.get('content-length');
         const totalSize = clRaw && /^\d+$/.test(clRaw.trim()) ? Number(clRaw.trim()) : null;
         await getResp.body?.cancel().catch(() => {});
-        probeAc.abort();
         return {
           totalSize,
           resumable: false,
@@ -400,8 +423,18 @@ export class RangeDownloadEngine {
           digestHeader,
           contentType
         };
+      } catch (err) {
+        if (err instanceof DloaderError) throw err;
+        if (signal.aborted) throw new DloaderError(ERROR_CODES.CANCELLED, 'Aborted');
+        if (attempts >= 2) {
+          throw new DloaderError(
+            ERROR_CODES.NETWORK_OFFLINE,
+            `Range probe timed out or failed (${err?.message || 'network error'})`
+          );
+        }
+        await abortableSleep(400 * attempts, signal);
       } finally {
-        signal.removeEventListener('abort', onParentAbort);
+        getGate.clear();
       }
     }
 
