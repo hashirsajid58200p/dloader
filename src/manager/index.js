@@ -64,7 +64,11 @@ function applyTheme(mode) {
 
 const BUILD_STAMP = typeof __BUILD_STAMP__ !== 'undefined' ? String(__BUILD_STAMP__) : '';
 
-function renderEngine(status) {
+/**
+ * @param {any} status
+ * @param {{ workerAlive?: boolean, workerError?: string } | null} [hostState]
+ */
+function renderEngine(status, hostState = null) {
   // Stamp proves the temporary add-on actually reloaded (e.g. "03-09 13:30").
   const stamp = BUILD_STAMP ? ` · ${BUILD_STAMP.slice(5, 16).replace('T', ' ')}` : '';
   if (status?.connected) {
@@ -72,8 +76,18 @@ function renderEngine(status) {
     els.enginePill.textContent = `Native · ${extras}${stamp}`;
     els.enginePill.className = 'h-8 px-3 rounded bg-raised border border-positive/25 text-[12px] text-positive font-mono inline-flex items-center leading-none';
   } else {
-    els.enginePill.textContent = `Browser Mode · OPFS${stamp}`;
-    els.enginePill.className = 'h-8 px-3 rounded bg-raised border border-line text-[12px] text-ink-secondary font-mono inline-flex items-center leading-none';
+    const engineBit = hostState?.workerError
+      ? 'engine error'
+      : hostState?.workerAlive
+        ? 'engine ready'
+        : 'engine loading';
+    els.enginePill.textContent = `Browser · ${engineBit}${stamp}`;
+    els.enginePill.className = hostState?.workerError
+      ? 'h-8 px-3 rounded bg-raised border border-negative/30 text-[12px] text-negative font-mono inline-flex items-center leading-none'
+      : hostState?.workerAlive
+        ? 'h-8 px-3 rounded bg-raised border border-positive/25 text-[12px] text-positive font-mono inline-flex items-center leading-none'
+        : 'h-8 px-3 rounded bg-raised border border-line text-[12px] text-ink-secondary font-mono inline-flex items-center leading-none';
+    els.enginePill.title = hostState?.workerError || 'Durable OPFS download engine';
   }
 }
 
@@ -269,7 +283,7 @@ function applySettingsControls(settings, globalHist) {
 
 async function refresh() {
   const [sess, loc, jobs, ping, bannerResp] = await Promise.all([
-    chrome.storage.session.get([STORAGE_KEYS.NATIVE_STATUS]),
+    chrome.storage.session.get([STORAGE_KEYS.NATIVE_STATUS, STORAGE_KEYS.ENGINE_HOST_STATE]),
     chrome.storage.local.get([
       STORAGE_KEYS.HISTORY,
       STORAGE_KEYS.SETTINGS,
@@ -283,7 +297,10 @@ async function refresh() {
   const settings = { ...DEFAULT_SETTINGS, ...(loc[STORAGE_KEYS.SETTINGS] || {}) };
   applyTheme(settings.themeMode);
   applySettingsControls(settings, loc[STORAGE_KEYS.GLOBAL_SPEED_HISTORY] || []);
-  renderEngine(ping?.nativeStatus || sess[STORAGE_KEYS.NATIVE_STATUS]);
+  renderEngine(
+    ping?.nativeStatus || sess[STORAGE_KEYS.NATIVE_STATUS],
+    sess[STORAGE_KEYS.ENGINE_HOST_STATE] || null
+  );
   renderQueue(jobs);
   renderHistory(loc[STORAGE_KEYS.HISTORY] || []);
   renderRecoveryBanner(bannerResp?.banner || loc[STORAGE_KEYS.RECOVERY_BANNER] || null);
@@ -296,7 +313,14 @@ async function refresh() {
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'session') {
-    if (changes[STORAGE_KEYS.NATIVE_STATUS]) renderEngine(changes[STORAGE_KEYS.NATIVE_STATUS].newValue);
+    if (changes[STORAGE_KEYS.NATIVE_STATUS] || changes[STORAGE_KEYS.ENGINE_HOST_STATE]) {
+      chrome.storage.session
+        .get([STORAGE_KEYS.NATIVE_STATUS, STORAGE_KEYS.ENGINE_HOST_STATE])
+        .then((sess) => {
+          renderEngine(sess[STORAGE_KEYS.NATIVE_STATUS], sess[STORAGE_KEYS.ENGINE_HOST_STATE] || null);
+        })
+        .catch(() => {});
+    }
   } else if (area === 'local') {
     if (isJobStorageChange(changes, area)) {
       listJobs().then(renderQueue).catch(() => {});

@@ -215,7 +215,7 @@ setInterval(() => {
           state: 'failed',
           errorCode: 'stalled',
           error:
-            'Download never left Starting — media probe timed out. Cancel and retry. For YouTube, enable companion_enabled if browser mode keeps failing.',
+            'Download engine never started. Keep the Manager tab open, Cancel, then retry. If Manager shows "engine error", reload the temporary add-on.',
           speedBps: 0,
           eta: 0
         });

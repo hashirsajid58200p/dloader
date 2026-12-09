@@ -12,6 +12,7 @@ import { withStorageLock } from '../shared/storage.js';
  * @property {string} hostId
  * @property {'offscreen' | 'manager' | 'unknown'} hostKind
  * @property {boolean} workerAlive
+ * @property {string} [workerError]
  * @property {string[]} activeJobIds
  * @property {number} lastHeartbeatAt
  */
@@ -36,6 +37,7 @@ export async function recordHostHeartbeat(payload) {
     hostId: String(payload.hostId || ''),
     hostKind: payload.hostKind || (IS_FIREFOX ? 'manager' : 'offscreen'),
     workerAlive: Boolean(payload.workerAlive),
+    workerError: String(payload.workerError || ''),
     activeJobIds: Array.isArray(payload.activeJobIds) ? payload.activeJobIds : [],
     lastHeartbeatAt: Number(payload.ts ?? payload.lastHeartbeatAt) || Date.now()
   };
@@ -59,7 +61,8 @@ export async function getHostHeartbeatState() {
  * @returns {boolean}
  */
 export function isHeartbeatFresh(state, now = Date.now()) {
-  if (!state || !state.workerAlive || !state.lastHeartbeatAt) return false;
+  // Host tab/offscreen responding is enough; worker may still be booting.
+  if (!state || !state.lastHeartbeatAt) return false;
   return (now - state.lastHeartbeatAt) <= HOST_HEARTBEAT.STALE_MS;
 }
 
@@ -76,7 +79,9 @@ export async function pingEngineHost(timeoutMs = HOST_HEARTBEAT.PING_TIMEOUT_MS)
   }).catch(() => null);
 
   const resp = await Promise.race([msgPromise, timerPromise]);
-  if (resp && resp.ok && resp.workerAlive) {
+  // Host presence is enough — worker may still be parsing the 1MB+ bundle.
+  // START_ENGINE_JOB waits for WORKER_READY separately.
+  if (resp && resp.ok) {
     return await recordHostHeartbeat(resp);
   }
   return null;
@@ -194,18 +199,18 @@ export async function ensureEngineHost(opts = {}) {
       }
     }
 
-    const pingAttempts = IS_FIREFOX ? 16 : 6;
-    if (await pingUntilReady(pingAttempts, 900)) {
+    // Keep this short — a ready Manager answers HOST_PING immediately (even before worker READY).
+    const pingAttempts = IS_FIREFOX ? 10 : 6;
+    if (await pingUntilReady(pingAttempts, 600)) {
       if (onRespawn) await onRespawn();
       return true;
     }
 
-    // Firefox: existing Manager may be a discarded/zombie tab that still holds the Web Lock.
-    // Hard-reset all Manager tabs and try one more warm-up cycle.
+    // Firefox: discard zombie Manager tabs and open a fresh host once.
     if (IS_FIREFOX) {
       await ensureManagerTab(true, { forceNew: true });
-      await new Promise((r) => setTimeout(r, 1800));
-      if (await pingUntilReady(20, 900)) {
+      await new Promise((r) => setTimeout(r, 1000));
+      if (await pingUntilReady(12, 600)) {
         if (onRespawn) await onRespawn();
         return true;
       }

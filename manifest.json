@@ -79,6 +79,7 @@
         "images/mascot-ready.png",
         "images/mascot-empty.png",
         "images/mascot-error.png",
+        "engine.worker.js",
         "mediabunny.worker.js"
       ],
       "matches": ["<all_urls>"]

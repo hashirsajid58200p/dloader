@@ -17,6 +17,8 @@ export function initEngineHostBridge({ hostKind }) {
   /** @type {Worker | null} */
   let worker = null;
   let workerAlive = false;
+  /** @type {string} */
+  let workerError = '';
   let isLeader = false;
   let disposed = false;
   /** @type {(() => void) | null} */
@@ -32,11 +34,22 @@ export function initEngineHostBridge({ hostKind }) {
   const rpcWaiters = new Map();
 
   const mediabunnyWorkerUrl = chrome.runtime.getURL(HOST_URLS.MEDIABUNNY_WORKER);
+  const engineWorkerUrl = chrome.runtime.getURL(HOST_URLS.ENGINE_WORKER);
 
   /** @type {Array<() => void>} */
   let workerReadyWaiters = [];
+  /** @type {string | null} */
+  let blobWorkerUrl = null;
+  let spawnGeneration = 0;
 
-  function waitForWorkerReady(timeoutMs = 8000) {
+  function notifyWorkerReady() {
+    workerAlive = true;
+    workerError = '';
+    const waiters = workerReadyWaiters.splice(0, workerReadyWaiters.length);
+    for (const wfn of waiters) wfn();
+  }
+
+  function waitForWorkerReady(timeoutMs = 12000) {
     if (workerAlive && worker) return Promise.resolve(true);
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
@@ -51,20 +64,13 @@ export function initEngineHostBridge({ hostKind }) {
     });
   }
 
-  function spawnWorker() {
-    if (worker) {
-      try {
-        worker.terminate();
-      } catch {
-        // ignore
-      }
-    }
-    const w = new Worker(chrome.runtime.getURL(HOST_URLS.ENGINE_WORKER));
-    worker = w;
-    // Do NOT mark alive until WORKER_READY — avoids false host pings before the script evaluates.
-    workerAlive = false;
-
+  /**
+   * @param {Worker} w
+   * @param {number} gen
+   */
+  function attachWorkerHandlers(w, gen) {
     w.onmessage = (event) => {
+      if (gen !== spawnGeneration) return;
       const msg = event.data;
       if (!msg || typeof msg !== 'object') return;
 
@@ -76,9 +82,8 @@ export function initEngineHostBridge({ hostKind }) {
       }
 
       if (msg.event === 'WORKER_READY' || msg.event === 'PONG') {
-        workerAlive = true;
-        const waiters = workerReadyWaiters.splice(0, workerReadyWaiters.length);
-        for (const wfn of waiters) wfn();
+        notifyWorkerReady();
+        sendHeartbeat();
         return;
       }
 
@@ -122,8 +127,10 @@ export function initEngineHostBridge({ hostKind }) {
     };
 
     w.onerror = (err) => {
+      if (gen !== spawnGeneration) return;
       workerAlive = false;
-      const errMsg = err?.message || 'Engine worker crashed';
+      workerError = err?.message || 'Engine worker crashed';
+      const errMsg = workerError;
       for (const jobId of [...activeJobIds]) {
         activeJobIds.delete(jobId);
         chrome.runtime.sendMessage({
@@ -132,10 +139,81 @@ export function initEngineHostBridge({ hostKind }) {
           error: errMsg
         }).catch(() => {});
       }
-      // Crash-only respawn: immediately spin up a fresh worker for future/resumed jobs
-      spawnWorker();
+      // One automatic respawn; START path also respawns on demand.
+      setTimeout(() => {
+        if (!disposed && isLeader && gen === spawnGeneration) spawnWorker();
+      }, 250);
       sendHeartbeat();
     };
+  }
+
+  /**
+   * Firefox temporary add-ons occasionally fail `new Worker(moz-extension://…)` — fall back to a blob URL.
+   * @returns {Promise<Worker>}
+   */
+  async function createEngineWorker() {
+    try {
+      return new Worker(engineWorkerUrl);
+    } catch (err) {
+      workerError = err?.message || String(err);
+    }
+
+    const resp = await fetch(engineWorkerUrl);
+    if (!resp.ok) {
+      throw new Error(`Failed to fetch engine worker (${resp.status})`);
+    }
+    const code = await resp.text();
+    if (blobWorkerUrl) {
+      try {
+        URL.revokeObjectURL(blobWorkerUrl);
+      } catch {
+        // ignore
+      }
+    }
+    blobWorkerUrl = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+    return new Worker(blobWorkerUrl);
+  }
+
+  function spawnWorker() {
+    spawnGeneration += 1;
+    const gen = spawnGeneration;
+    if (worker) {
+      try {
+        worker.terminate();
+      } catch {
+        // ignore
+      }
+    }
+    worker = null;
+    workerAlive = false;
+
+    createEngineWorker()
+      .then((w) => {
+        if (disposed || gen !== spawnGeneration) {
+          try {
+            w.terminate();
+          } catch {
+            // ignore
+          }
+          return;
+        }
+        worker = w;
+        attachWorkerHandlers(w, gen);
+        // Safety: if WORKER_READY is missed, a PING after load still marks alive via PONG.
+        setTimeout(() => {
+          if (disposed || gen !== spawnGeneration || workerAlive || !worker) return;
+          try {
+            worker.postMessage({ cmd: 'PING' });
+          } catch {
+            // ignore
+          }
+        }, 1500);
+      })
+      .catch((err) => {
+        if (gen !== spawnGeneration) return;
+        workerError = err?.message || String(err);
+        sendHeartbeat();
+      });
   }
 
   function revokeBlob(jobId) {
@@ -152,6 +230,7 @@ export function initEngineHostBridge({ hostKind }) {
       hostId,
       hostKind,
       workerAlive,
+      workerError,
       activeJobIds: Array.from(activeJobIds),
       ts: Date.now()
     }).catch(() => {});
@@ -171,37 +250,27 @@ export function initEngineHostBridge({ hostKind }) {
           workerAlive = false;
           spawnWorker();
         }
-      } else {
+      } else if (!workerError) {
         spawnWorker();
       }
       sendHeartbeat();
     }, HOST_HEARTBEAT.INTERVAL_MS);
   }
 
-  // Single-leader election via Web Locks API: guarantees that even if Firefox session-restore
-  // or the user opens multiple `manager.html` tabs, STRICTLY ONE host spawns the Engine Worker
-  // and handles `engine_host` commands. Standby tabs promote automatically if the leader closes/crashes.
-  //
-  // If the lock is held by a discarded zombie document, waiting forever leaves downloads stuck at
-  // Starting — fall back to becoming leader after a short wait (duplicate leaders are worse than
-  // a dead host; ensureEngineHost forceNew closes extras).
-  if (typeof navigator !== 'undefined' && navigator.locks?.request) {
-    let lockedIn = false;
-    const lockWait = navigator.locks.request('dloader_engine_host_leader', async () => {
-      lockedIn = true;
+  // Chrome offscreen: keep Web Locks single-leader (multiple offscreen docs shouldn't exist, but be safe).
+  // Firefox Manager: skip Web Locks — zombie tabs holding the lock were leaving downloads stuck on
+  // "Connecting to download engine…". Background forceNew closes duplicate Manager tabs instead.
+  if (hostKind === 'offscreen' && typeof navigator !== 'undefined' && navigator.locks?.request) {
+    navigator.locks.request('dloader_engine_host_leader', async () => {
       if (disposed) return;
       becomeLeader();
       await new Promise((resolve) => {
         releaseLeaderLock = () => resolve(undefined);
         if (disposed) resolve(undefined);
       });
+    }).catch(() => {
+      becomeLeader();
     });
-    lockWait.catch(() => {
-      if (!disposed && !isLeader) becomeLeader();
-    });
-    setTimeout(() => {
-      if (!disposed && !isLeader && !lockedIn) becomeLeader();
-    }, 2500);
   } else {
     becomeLeader();
   }
@@ -213,11 +282,14 @@ export function initEngineHostBridge({ hostKind }) {
 
     switch (msg.action) {
       case 'HOST_PING':
+        // Respond even while the worker is still parsing — background can proceed to START,
+        // which waits for WORKER_READY separately.
         sendResponse({
           ok: true,
           hostId,
           hostKind,
           workerAlive,
+          workerError,
           activeJobIds: Array.from(activeJobIds),
           ts: Date.now()
         });
@@ -230,10 +302,15 @@ export function initEngineHostBridge({ hostKind }) {
         const startReqId = createId('rpc');
         activeJobIds.add(msg.jobId);
         (async () => {
-          const ready = workerAlive || (await waitForWorkerReady(8000));
+          const ready = workerAlive || (await waitForWorkerReady(15000));
           if (!ready || !worker) {
             activeJobIds.delete(msg.jobId);
-            sendResponse({ ok: false, error: 'Engine worker failed to become ready' });
+            sendResponse({
+              ok: false,
+              error: workerError
+                ? `Engine worker failed: ${workerError}`
+                : 'Engine worker failed to become ready (keep Manager tab open)'
+            });
             return;
           }
           const ackPromise = new Promise((resolve) => {
@@ -394,6 +471,14 @@ export function initEngineHostBridge({ hostKind }) {
       }
       worker?.terminate();
       worker = null;
+      if (blobWorkerUrl) {
+        try {
+          URL.revokeObjectURL(blobWorkerUrl);
+        } catch {
+          // ignore
+        }
+        blobWorkerUrl = null;
+      }
       for (const jobId of [...blobUrls.keys()]) revokeBlob(jobId);
       if (releaseLeaderLock) {
         const fn = releaseLeaderLock;
