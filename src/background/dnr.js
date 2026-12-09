@@ -2,12 +2,30 @@
 // Crash-safe chrome.declarativeNetRequest session rule manager for Referer / Origin headers.
 // All rule ownership and ID allocation is persisted in chrome.storage.session under a mutex,
 // so Service Worker restarts never collide with active rules or leak cleanup tracking.
+//
+// Firefox: DNR modifyHeaders often does not apply to moz-extension Worker-initiated fetches
+// (initiator host-permission check). A webRequestBlocking injector mirrors the same domain
+// → header map so YouTube/googlevideo probes get Referer/Origin reliably.
 
 import { STORAGE_KEYS } from '../shared/constants.js';
 import { withStorageLock } from '../shared/storage.js';
 
 const RULE_ID_MIN = 10000;
 const RULE_ID_MAX = 999999;
+
+const IS_FIREFOX = typeof __IS_FIREFOX__ !== 'undefined'
+  ? __IS_FIREFOX__
+  : (typeof chrome !== 'undefined' && typeof chrome.offscreen === 'undefined');
+
+/**
+ * Live hostname → { referer?, origin? } used by the Firefox webRequestBlocking injector.
+ * Kept in sync with registerHeaderRules / clearHeaderRules / clearAllSessionRules.
+ * @type {Map<string, { referer: string, origin: string }>}
+ */
+const domainHeaderMap = new Map();
+
+/** @type {boolean} */
+let firefoxInjectorInstalled = false;
 
 /**
  * Allocate a rule ID guaranteed not to collide with any currently active session rule.
@@ -48,6 +66,106 @@ async function getRulesMap() {
 }
 
 /**
+ * @param {string[]} domains
+ * @param {{ referer: string, origin: string }} headers
+ */
+function upsertDomainHeaders(domains, headers) {
+  for (const host of domains) {
+    const prev = domainHeaderMap.get(host) || { referer: '', origin: '' };
+    domainHeaderMap.set(host, {
+      referer: headers.referer || prev.referer,
+      origin: headers.origin || prev.origin
+    });
+  }
+}
+
+/**
+ * Rebuild domainHeaderMap from active chrome.storage.session job records when possible.
+ * Best-effort: keeps injector useful after SW/event-page restart mid-download.
+ */
+async function hydrateDomainHeadersFromJobs() {
+  try {
+    const all = await chrome.storage.local.get(null);
+    const index = all[STORAGE_KEYS.JOB_INDEX];
+    if (!Array.isArray(index)) return;
+    for (const jobId of index) {
+      const job = all[`${STORAGE_KEYS.JOB_PREFIX}${jobId}`];
+      if (!job || typeof job !== 'object') continue;
+      if (job.status !== 'downloading' && job.status !== 'muxing' && job.status !== 'waiting_network') {
+        continue;
+      }
+      const headers = job.headers || {};
+      const referer = headers.referer || headers.Referer || '';
+      const origin = headers.origin || headers.Origin || '';
+      if (!referer && !origin) continue;
+      const urls = [job.format?.url, job.format?.audioUrl, job.sourceUrl].filter(Boolean);
+      /** @type {string[]} */
+      const domains = [];
+      for (const raw of urls) {
+        try {
+          const host = new URL(String(raw)).hostname;
+          if (host) domains.push(host);
+        } catch {
+          // ignore
+        }
+      }
+      if (domains.length) upsertDomainHeaders(domains, { referer, origin });
+    }
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Install a Firefox-only blocking header injector for extension-initiated (tabId < 0) fetches.
+ * Chrome keeps using DNR; Firefox gets both DNR (best-effort) + webRequestBlocking.
+ */
+export function ensureFirefoxHeaderInjector() {
+  if (!IS_FIREFOX || firefoxInjectorInstalled) return;
+  if (!chrome.webRequest?.onBeforeSendHeaders) return;
+
+  /**
+   * @param {{ url: string, tabId: number, requestHeaders?: Array<{ name: string, value?: string }> }} details
+   */
+  const listener = (details) => {
+    // Extension Worker / background fetches are not tied to a tab.
+    if (details.tabId >= 0) return {};
+    let host = '';
+    try {
+      host = new URL(details.url).hostname;
+    } catch {
+      return {};
+    }
+    const mapped = domainHeaderMap.get(host);
+    if (!mapped || (!mapped.referer && !mapped.origin)) return {};
+
+    const headers = (details.requestHeaders || []).slice();
+    const setOrReplace = (/** @type {string} */ name, /** @type {string} */ value) => {
+      if (!value) return;
+      const lower = name.toLowerCase();
+      const idx = headers.findIndex((h) => String(h.name || '').toLowerCase() === lower);
+      if (idx >= 0) headers[idx] = { name, value };
+      else headers.push({ name, value });
+    };
+    setOrReplace('Referer', mapped.referer);
+    setOrReplace('Origin', mapped.origin);
+    return { requestHeaders: headers };
+  };
+
+  try {
+    chrome.webRequest.onBeforeSendHeaders.addListener(
+      listener,
+      { urls: ['<all_urls>'] },
+      ['blocking', 'requestHeaders']
+    );
+    firefoxInjectorInstalled = true;
+    hydrateDomainHeadersFromJobs().catch(() => {});
+  } catch (err) {
+    console.warn('Dloader Firefox header injector failed to install:', err);
+  }
+}
+
+/**
  * Register a temporary session rule injecting Referer & Origin for requests
  * matching target domains when downloading from the extension/worker context.
  * @param {string} jobId
@@ -56,6 +174,8 @@ async function getRulesMap() {
  * @returns {Promise<number[]>}
  */
 export async function registerHeaderRules(jobId, urls, headers = {}) {
+  ensureFirefoxHeaderInjector();
+
   const referer = headers.referer || headers.Referer || '';
   const origin = headers.origin || headers.Origin || '';
   if (!referer && !origin) return [];
@@ -72,6 +192,8 @@ export async function registerHeaderRules(jobId, urls, headers = {}) {
     }
   }
   if (domains.size === 0) return [];
+
+  upsertDomainHeaders(Array.from(domains), { referer, origin });
 
   /** @type {Array<{ header: string, operation: string, value: string }>} */
   const requestHeaders = [];
@@ -93,7 +215,8 @@ export async function registerHeaderRules(jobId, urls, headers = {}) {
       },
       condition: {
         requestDomains: Array.from(domains),
-        resourceTypes: ['xmlhttprequest', 'media', 'other']
+        // Include types Firefox/Chrome assign to Worker fetch(); omit nothing critical.
+        resourceTypes: ['xmlhttprequest', 'media', 'other', 'image', 'script', 'object']
       }
     };
 
@@ -109,6 +232,7 @@ export async function registerHeaderRules(jobId, urls, headers = {}) {
       return [ruleId];
     } catch (err) {
       console.warn('Dloader DNR rule registration failed:', err);
+      // Firefox injector still has domainHeaderMap entries even if DNR fails.
       return [];
     }
   });
@@ -135,6 +259,9 @@ export async function clearHeaderRules(jobId) {
       console.warn('Dloader DNR rule cleanup failed:', err);
     }
   });
+  // Rebuild domain map from remaining active jobs so sibling downloads keep headers.
+  domainHeaderMap.clear();
+  await hydrateDomainHeadersFromJobs();
 }
 
 /**
@@ -142,6 +269,7 @@ export async function clearHeaderRules(jobId) {
  * @returns {Promise<void>}
  */
 export async function clearAllSessionRules() {
+  domainHeaderMap.clear();
   await withStorageLock('dnr', async () => {
     try {
       const existing = await chrome.declarativeNetRequest.getSessionRules();

@@ -33,6 +33,24 @@ export function initEngineHostBridge({ hostKind }) {
 
   const mediabunnyWorkerUrl = chrome.runtime.getURL(HOST_URLS.MEDIABUNNY_WORKER);
 
+  /** @type {Array<() => void>} */
+  let workerReadyWaiters = [];
+
+  function waitForWorkerReady(timeoutMs = 8000) {
+    if (workerAlive && worker) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        workerReadyWaiters = workerReadyWaiters.filter((w) => w !== onReady);
+        resolve(false);
+      }, timeoutMs);
+      const onReady = () => {
+        clearTimeout(timer);
+        resolve(true);
+      };
+      workerReadyWaiters.push(onReady);
+    });
+  }
+
   function spawnWorker() {
     if (worker) {
       try {
@@ -43,7 +61,8 @@ export function initEngineHostBridge({ hostKind }) {
     }
     const w = new Worker(chrome.runtime.getURL(HOST_URLS.ENGINE_WORKER));
     worker = w;
-    workerAlive = true;
+    // Do NOT mark alive until WORKER_READY — avoids false host pings before the script evaluates.
+    workerAlive = false;
 
     w.onmessage = (event) => {
       const msg = event.data;
@@ -56,8 +75,10 @@ export function initEngineHostBridge({ hostKind }) {
         return;
       }
 
-      if (msg.event === 'PONG') {
+      if (msg.event === 'WORKER_READY' || msg.event === 'PONG') {
         workerAlive = true;
+        const waiters = workerReadyWaiters.splice(0, workerReadyWaiters.length);
+        for (const wfn of waiters) wfn();
         return;
       }
 
@@ -195,25 +216,53 @@ export function initEngineHostBridge({ hostKind }) {
 
       case 'START_ENGINE_JOB':
       case 'START_OFFSCREEN_DOWNLOAD':
-      case 'START_WORKER_DOWNLOAD':
+      case 'START_WORKER_DOWNLOAD': {
         if (!worker || !workerAlive) spawnWorker();
+        const startReqId = createId('rpc');
         activeJobIds.add(msg.jobId);
-        worker?.postMessage({
-          cmd: 'START_JOB',
-          jobId: msg.jobId,
-          filename: msg.filename,
-          title: msg.title,
-          host: msg.host,
-          pageUrl: msg.pageUrl,
-          format: msg.format,
-          headers: msg.headers,
-          threads: msg.threads,
-          speedLimitBps: msg.speedLimitBps,
-          chunkSize: msg.chunkSize,
-          mediabunnyWorkerUrl
+        (async () => {
+          const ready = workerAlive || (await waitForWorkerReady(8000));
+          if (!ready || !worker) {
+            activeJobIds.delete(msg.jobId);
+            sendResponse({ ok: false, error: 'Engine worker failed to become ready' });
+            return;
+          }
+          const ackPromise = new Promise((resolve) => {
+            const timer = setTimeout(() => {
+              if (rpcWaiters.has(startReqId)) {
+                rpcWaiters.delete(startReqId);
+                resolve({ ok: false, error: 'Worker start ack timeout' });
+              }
+            }, 8000);
+            rpcWaiters.set(startReqId, (result) => {
+              clearTimeout(timer);
+              resolve(result || { ok: true });
+            });
+          });
+          worker.postMessage({
+            cmd: 'START_JOB',
+            reqId: startReqId,
+            jobId: msg.jobId,
+            filename: msg.filename,
+            title: msg.title,
+            host: msg.host,
+            pageUrl: msg.pageUrl,
+            format: msg.format,
+            headers: msg.headers,
+            threads: msg.threads,
+            speedLimitBps: msg.speedLimitBps,
+            chunkSize: msg.chunkSize,
+            mediabunnyWorkerUrl
+          });
+          const ack = await ackPromise;
+          if (!ack?.ok) activeJobIds.delete(msg.jobId);
+          sendResponse(ack?.ok ? { ok: true, hostId } : { ok: false, error: ack?.error || 'Start failed', hostId });
+        })().catch((err) => {
+          activeJobIds.delete(msg.jobId);
+          sendResponse({ ok: false, error: err?.message || String(err) });
         });
-        sendResponse({ ok: true, hostId });
         return true;
+      }
 
       case 'PAUSE_ENGINE_JOB':
       case 'PAUSE_OFFSCREEN_JOB':

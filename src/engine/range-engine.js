@@ -301,8 +301,15 @@ export class RangeDownloadEngine {
    *   contentType: string
    * }>}
    */
-  async probeUrl(url, signal) {
+  async probeUrl(url, signal, jobHeaders = {}) {
     const PROBE_TIMEOUT_MS = 12000;
+    /** @type {Record<string, string>} */
+    const baseHeaders = {};
+    const ref = jobHeaders.referer || jobHeaders.Referer;
+    const origin = jobHeaders.origin || jobHeaders.Origin;
+    if (ref) baseHeaders.Referer = ref;
+    if (origin) baseHeaders.Origin = origin;
+
     let attempts = 0;
     while (attempts < 5) {
       if (signal.aborted) throw new DloaderError(ERROR_CODES.CANCELLED, 'Aborted');
@@ -323,15 +330,26 @@ export class RangeDownloadEngine {
         };
       };
 
+      /** @param {Promise<Response>} fetchPromise */
+      const raceTimeout = (fetchPromise) => {
+        const timeoutPromise = new Promise((_, reject) => {
+          setTimeout(() => reject(new Error('Probe timed out')), PROBE_TIMEOUT_MS + 100);
+        });
+        return /** @type {Promise<Response>} */ (Promise.race([fetchPromise, timeoutPromise]));
+      };
+
       // 1. Cheap HEAD probe first
       let headResp = null;
       const headGate = withTimeout(signal);
       try {
-        headResp = await this._fetch(url, {
-          method: 'HEAD',
-          credentials: 'include',
-          signal: headGate.signal
-        });
+        headResp = await raceTimeout(
+          this._fetch(url, {
+            method: 'HEAD',
+            credentials: 'include',
+            headers: { ...baseHeaders },
+            signal: headGate.signal
+          })
+        );
       } catch (err) {
         headGate.clear();
         if (signal.aborted) throw new DloaderError(ERROR_CODES.CANCELLED, 'Aborted');
@@ -376,12 +394,14 @@ export class RangeDownloadEngine {
       // 2. Fallback: GET with Range: bytes=0-0 (definitively proves 206 vs 200)
       const getGate = withTimeout(signal);
       try {
-        const getResp = await this._fetch(url, {
-          method: 'GET',
-          credentials: 'include',
-          headers: { Range: 'bytes=0-0' },
-          signal: getGate.signal
-        });
+        const getResp = await raceTimeout(
+          this._fetch(url, {
+            method: 'GET',
+            credentials: 'include',
+            headers: { ...baseHeaders, Range: 'bytes=0-0' },
+            signal: getGate.signal
+          })
+        );
         if (getResp.status === 403 || getResp.status === 410) {
           throw new DloaderError(ERROR_CODES.URL_EXPIRED, `Probe failed with HTTP ${getResp.status}`);
         }
@@ -912,7 +932,7 @@ export class RangeDownloadEngine {
       let probe;
       while (true) {
         try {
-          probe = await this.probeUrl(spec.url, runState.controller.signal);
+          probe = await this.probeUrl(spec.url, runState.controller.signal, spec.headers || {});
           break;
         } catch (err) {
           if (runState.paused || runState.canceled) return;
@@ -1092,7 +1112,7 @@ export class RangeDownloadEngine {
       // Sleep/wake: if wall clock jumped far past last activity, re-probe instead of trusting sockets
       if (run.lastActivityAt && Date.now() - run.lastActivityAt > CLOCK_GAP_MS) {
         try {
-          await this.probeUrl(rec.source.url, run.controller.signal);
+          await this.probeUrl(rec.source.url, run.controller.signal, rec.source.headers || {});
         } catch (err) {
           if (isNetworkFailure(err)) {
             await this._waitForNetworkRecovery(jobId, rec.source.url, run.controller.signal, callbacks);
@@ -1363,7 +1383,7 @@ export class RangeDownloadEngine {
     // Wipe stale OPFS data so zero v1 bytes can leak into v2
     await this.store.opfs.removeJobDir(jobId);
 
-    const freshProbe = await this.probeUrl(old.source.url, run.controller.signal);
+    const freshProbe = await this.probeUrl(old.source.url, run.controller.signal, old.source.headers || {});
     const profile = resolveHostProfile(freshProbe.totalSize || 0, old.host);
     const newChunks = freshProbe.resumable && freshProbe.totalSize
       ? buildRangeChunkTable(freshProbe.totalSize, profile.chunkSize)

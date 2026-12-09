@@ -62,6 +62,11 @@ function buildFirefoxManifest(chromeManifest) {
   ff.permissions = (ff.permissions || []).filter(
     (p) => p !== 'offscreen' && p !== 'declarativeNetRequestWithHostAccess'
   );
+  // Firefox MV3 still allows blocking webRequest — needed to inject Referer/Origin on
+  // moz-extension Worker fetches where DNR modifyHeaders often does not apply.
+  if (!ff.permissions.includes('webRequestBlocking')) {
+    ff.permissions.push('webRequestBlocking');
+  }
   ff.host_permissions = ['http://*/*', 'https://*/*'];
   ff.background = { scripts: ['background.js'] };
   ff.browser_specific_settings = {

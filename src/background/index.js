@@ -30,7 +30,7 @@ import {
   updateJobRecord
 } from '../shared/storage.js';
 import { stateToLegacyStatus } from '../engine/state-machine.js';
-import { clearAllSessionRules, clearHeaderRules, registerHeaderRules } from './dnr.js';
+import { clearAllSessionRules, clearHeaderRules, ensureFirefoxHeaderInjector, registerHeaderRules } from './dnr.js';
 import {
   ensureEngineHost,
   ensureManagerTab,
@@ -75,6 +75,7 @@ const refreshInFlight = new Set();
 const speedPersistAcc = new Map();
 
 initSniffer();
+ensureFirefoxHeaderInjector();
 
 // ----- Lifecycle Hooks (Startup, Install, Host Respawn Recovery) -----
 
@@ -185,6 +186,35 @@ chrome.runtime.onStartup.addListener(() => {
 startHostWatchdog(hasActiveWorkerJobs, async () => {
   await runRecoveryPass('host_respawn');
 });
+
+/** Fail browser jobs that never leave Starting (0 bytes) so the UI cannot hang forever. */
+const STUCK_START_MS = 60_000;
+setInterval(() => {
+  listJobs()
+    .then(async (jobs) => {
+      const now = Date.now();
+      for (const job of jobs) {
+        if (job.engine !== 'browser') continue;
+        if (job.status !== 'downloading') continue;
+        if ((job.progress || 0) > 0 || (job.downloadedBytes || 0) > 0) continue;
+        if ((job.segmentsDone || 0) > 0) continue;
+        const anchor = job.lastActivityAt || job.createdAt || 0;
+        if (!anchor || now - anchor < STUCK_START_MS) continue;
+        await updateJob(job.id, {
+          status: 'error',
+          state: 'failed',
+          errorCode: 'stalled',
+          error:
+            'Download never left Starting — media probe timed out. Cancel and retry. For YouTube, enable companion_enabled if browser mode keeps failing.',
+          speedBps: 0,
+          eta: 0
+        });
+        sendToEngineHost({ action: 'CANCEL_ENGINE_JOB', jobId: job.id }).catch(() => {});
+        clearHeaderRules(job.id).catch(() => {});
+      }
+    })
+    .catch(() => {});
+}, 15_000);
 
 // Re-attach direct download poller if SW woke up while direct downloads are in flight
 listJobs()

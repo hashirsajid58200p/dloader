@@ -634,22 +634,37 @@ export class SegmentDownloadEngine {
 
   /**
    * Probe a direct URL (used for `split` or DASH `BaseURL` single-file tracks) to determine size & Range support.
+   * Uses AbortSignal + Promise.race so a hung TCP/TLS (seen on some Firefox ↔ CDN paths) cannot
+   * leave the job stuck at Starting forever even if `fetch` ignores abort.
    * @param {string} url
    * @param {AbortSignal} signal
+   * @param {Record<string, string>} [jobHeaders]
    * @returns {Promise<{ totalSize: number | null, resumable: boolean }>}
    */
-  async _probeDirectTrack(url, signal) {
+  async _probeDirectTrack(url, signal, jobHeaders = {}) {
+    const PROBE_TIMEOUT_MS = 12000;
     const ac = new AbortController();
     const onParent = () => ac.abort();
     signal.addEventListener('abort', onParent, { once: true });
-    const timer = setTimeout(() => ac.abort(), 12000);
+    const timer = setTimeout(() => ac.abort(), PROBE_TIMEOUT_MS);
+    /** @type {Record<string, string>} */
+    const headers = { Range: 'bytes=0-0' };
+    const ref = jobHeaders.referer || jobHeaders.Referer;
+    const origin = jobHeaders.origin || jobHeaders.Origin;
+    // Best-effort: some browsers forbid setting Referer via fetch; DNR/webRequest still cover it.
+    if (ref) headers.Referer = ref;
+    if (origin) headers.Origin = origin;
     try {
-      const resp = await this._fetch(url, {
+      const fetchPromise = this._fetch(url, {
         method: 'GET',
-        headers: { Range: 'bytes=0-0' },
+        headers,
         credentials: 'include',
         signal: ac.signal
       });
+      const timeoutPromise = new Promise((_, reject) => {
+        setTimeout(() => reject(new Error('Track probe timed out')), PROBE_TIMEOUT_MS + 100);
+      });
+      const resp = /** @type {Response} */ (await Promise.race([fetchPromise, timeoutPromise]));
       await resp.body?.cancel().catch(() => {});
       if (resp.status === 403 || resp.status === 410) {
         throw new DloaderError(ERROR_CODES.URL_EXPIRED, `Track probe rejected with HTTP ${resp.status}`);
@@ -681,10 +696,11 @@ export class SegmentDownloadEngine {
    * @param {'video' | 'audio'} track
    * @param {number} startIndex
    * @param {AbortSignal} signal
+   * @param {Record<string, string>} [jobHeaders]
    * @returns {Promise<{ segments: PlannedSegment[], totalSize: number | null, resumable: boolean }>}
    */
-  async _planDirectTrackSegments(url, track, startIndex, signal) {
-    const probe = await this._probeDirectTrack(url, signal);
+  async _planDirectTrackSegments(url, track, startIndex, signal, jobHeaders = {}) {
+    const probe = await this._probeDirectTrack(url, signal, jobHeaders);
     const prefix = track === 'audio' ? 'aud' : 'vid';
     /** @type {PlannedSegment[]} */
     const segments = [];
@@ -893,7 +909,8 @@ export class SegmentDownloadEngine {
             trackSpec.segments[0].url,
             trackKind,
             planned.length,
-            signal
+            signal,
+            spec.headers || {}
           );
           planned.push(...directPlan.segments);
           if (directPlan.totalSize != null) totalSize += directPlan.totalSize;
@@ -960,9 +977,10 @@ export class SegmentDownloadEngine {
     // `split` protocol (video URL + audio URL — e.g. YouTube 1080p/4K or DASH BaseURL)
     const videoUrl = spec.url;
     const audioUrl = spec.audioUrl || spec.format?.audioUrl || '';
-    const vPlan = await this._planDirectTrackSegments(videoUrl, 'video', 0, signal);
+    const jobHeaders = spec.headers || {};
+    const vPlan = await this._planDirectTrackSegments(videoUrl, 'video', 0, signal, jobHeaders);
     const aPlan = audioUrl
-      ? await this._planDirectTrackSegments(audioUrl, 'audio', vPlan.segments.length, signal)
+      ? await this._planDirectTrackSegments(audioUrl, 'audio', vPlan.segments.length, signal, jobHeaders)
       : { segments: [], totalSize: 0, resumable: true };
 
     const combinedTotal =
@@ -1065,6 +1083,27 @@ export class SegmentDownloadEngine {
       lastActivityAt: Date.now()
     };
     this._runs.set(spec.jobId, runState);
+
+    // Surface "probing" immediately so UI is not stuck on silent Starting… during plan build.
+    try {
+      callbacks.onProgress(spec.jobId, {
+        progress: 0,
+        status: 'downloading',
+        state: 'downloading',
+        speedBps: 0,
+        eta: 0,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        resumable: true,
+        segmentsDone: 0,
+        segmentsTotal: 0,
+        connections: spec.connections || 0,
+        speedLimitBps: spec.speedLimitBps || 0,
+        error: 'Probing media server…'
+      });
+    } catch {
+      // ignore
+    }
 
     try {
       const existing = await this.store.loadOrRecoverJob(spec.jobId);

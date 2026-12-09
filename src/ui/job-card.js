@@ -163,7 +163,7 @@ export function renderJobCard(job, opts = {}) {
     rightStat.textContent = job.recovered ? 'Recovered' : 'Paused';
   } else {
     leftStat.className = 'text-ink-muted';
-    leftStat.textContent = sizeLine(job) || 'Starting…';
+    leftStat.textContent = sizeLine(job) || job.error || 'Starting…';
     const rightParts = [];
     if (job.speedBps > 0) rightParts.push(formatSpeed(job.speedBps));
     if (job.eta > 0) rightParts.push(`${formatEta(job.eta)} left`);

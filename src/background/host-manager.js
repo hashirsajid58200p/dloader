@@ -199,7 +199,16 @@ export async function sendToEngineHost(payload, opts = {}) {
   const timeoutPromise = new Promise((_, reject) => {
     setTimeout(() => reject(new Error(`Engine host message timeout (${payload?.action || 'unknown'})`)), timeoutMs);
   });
-  return Promise.race([messagePromise, timeoutPromise]);
+  const resp = await Promise.race([messagePromise, timeoutPromise]);
+  const action = String(payload?.action || '');
+  const isStart =
+    action === 'START_ENGINE_JOB' ||
+    action === 'START_OFFSCREEN_DOWNLOAD' ||
+    action === 'START_WORKER_DOWNLOAD';
+  if (isStart && (!resp || resp.ok !== true)) {
+    throw new Error(resp?.error || 'Engine host did not acknowledge start');
+  }
+  return resp;
 }
 
 /**

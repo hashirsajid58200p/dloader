@@ -182,7 +182,31 @@ self.onmessage = (event) => {
 
     case 'START_JOB': {
       const jobId = String(msg.jobId || '');
-      if (!jobId) return;
+      if (!jobId) {
+        if (msg.reqId) {
+          self.postMessage({ event: 'RPC_RESULT', reqId: msg.reqId, result: { ok: false, error: 'Missing jobId' } });
+        }
+        return;
+      }
+
+      // Ack immediately so the host knows the worker accepted the job (before long probes).
+      if (msg.reqId) {
+        self.postMessage({ event: 'RPC_RESULT', reqId: msg.reqId, result: { ok: true } });
+      }
+      self.postMessage({
+        event: 'PROGRESS',
+        jobId,
+        data: {
+          progress: 0,
+          status: 'downloading',
+          state: 'downloading',
+          speedBps: 0,
+          eta: 0,
+          downloadedBytes: 0,
+          totalBytes: 0,
+          error: 'Probing media server…'
+        }
+      });
 
       // Local chaos only: allow testserver hosts to inject a fake storage.estimate().
       const chaosEstimate = msg.format?.__chaosStorageEstimate;
@@ -203,6 +227,7 @@ self.onmessage = (event) => {
       const protocol = String(msg.format?.protocol || 'direct');
       const isDirectRange = protocol === 'direct' && !msg.format?.audioUrl;
       const isSegmentDurable = protocol === 'hls' || protocol === 'dash' || protocol === 'split';
+      const callbacks = makeDurableCallbacks();
 
       if (isDirectRange) {
         rangeEngine.startJob(
@@ -220,8 +245,14 @@ self.onmessage = (event) => {
             speedLimitBps: Number(msg.speedLimitBps) || 0,
             chunkSize: Number(msg.chunkSize) || 0
           },
-          makeDurableCallbacks()
-        );
+          callbacks
+        ).catch((err) => {
+          callbacks.onError(jobId, {
+            state: 'failed',
+            errorCode: err?.code || 'http_error',
+            errorMessage: err?.message || String(err)
+          });
+        });
         return;
       }
 
@@ -243,8 +274,14 @@ self.onmessage = (event) => {
             speedLimitBps: Number(msg.speedLimitBps) || 0,
             mediabunnyWorkerUrl: msg.mediabunnyWorkerUrl || ''
           },
-          makeDurableCallbacks()
-        );
+          callbacks
+        ).catch((err) => {
+          callbacks.onError(jobId, {
+            state: 'failed',
+            errorCode: err?.code || 'http_error',
+            errorMessage: err?.message || String(err)
+          });
+        });
         return;
       }
 
@@ -435,3 +472,6 @@ self.onmessage = (event) => {
       return;
   }
 };
+
+// Signal host that the bundled worker evaluated successfully (mediabunny + engines loaded).
+self.postMessage({ event: 'WORKER_READY', ts: Date.now() });
