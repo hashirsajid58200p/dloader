@@ -22,6 +22,8 @@ const sharedEntries = [
   { in: 'src/engine/worker.js', out: 'engine.worker.js' }
 ];
 
+const BUILD_STAMP = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
+
 async function bundleFile(entryPoint, outfile, define = {}) {
   await esbuild.build({
     entryPoints: [entryPoint],
@@ -35,6 +37,7 @@ async function bundleFile(entryPoint, outfile, define = {}) {
     legalComments: 'none',
     define: {
       __STORE_BUILD__: STORE_BUILD ? 'true' : 'false',
+      __BUILD_STAMP__: JSON.stringify(BUILD_STAMP),
       ...define
     }
   });

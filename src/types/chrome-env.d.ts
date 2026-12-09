@@ -1,6 +1,7 @@
 // Minimal WebExtension / Chrome MV3 ambient declarations for `tsc --noEmit` (`checkJs`).
 declare const __IS_FIREFOX__: boolean | undefined;
 declare const __STORE_BUILD__: boolean | undefined;
+declare const __BUILD_STAMP__: string | undefined;
 
 declare namespace chrome {
   namespace storage {

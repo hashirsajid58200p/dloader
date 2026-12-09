@@ -32,6 +32,7 @@ import {
 import { stateToLegacyStatus } from '../engine/state-machine.js';
 import { clearAllSessionRules, clearHeaderRules, ensureFirefoxHeaderInjector, registerHeaderRules } from './dnr.js';
 import {
+  closeAllManagerTabs,
   ensureEngineHost,
   ensureManagerTab,
   getHostHeartbeatState,
@@ -162,6 +163,15 @@ async function handleBootstrap(reason) {
     await chrome.storage.local.set({ [STORAGE_KEYS.SETTINGS]: DEFAULT_SETTINGS });
   }
   await clearAllSessionRules();
+
+  // Firefox temporary-addon reloads leave stale Manager tabs holding the Web Lock.
+  const isFirefox = typeof __IS_FIREFOX__ !== 'undefined'
+    ? __IS_FIREFOX__
+    : typeof chrome.offscreen === 'undefined';
+  if (isFirefox && (reason === 'installed' || reason === 'startup')) {
+    await closeAllManagerTabs().catch(() => {});
+  }
+
   await runRecoveryPass(reason);
 
   const settings = await getSettings();
@@ -644,6 +654,12 @@ async function runBrowserDownloadJob(jobId, { media, format, filename, settings 
   await clearHeaderRules(jobId);
   await registerHeaderRules(jobId, targetUrls, headers);
 
+  // Visible before engine ack so Queue/Manager never look frozen on silent "Starting…"
+  await updateJob(jobId, {
+    error: 'Connecting to download engine…',
+    lastActivityAt: Date.now()
+  });
+
   try {
     await sendToEngineHost(
       {
@@ -663,6 +679,10 @@ async function runBrowserDownloadJob(jobId, { media, format, filename, settings 
         onRespawn: () => runRecoveryPass('host_respawn')
       }
     );
+    await updateJob(jobId, {
+      error: 'Engine accepted job — probing media…',
+      lastActivityAt: Date.now()
+    });
     return { success: true, jobId, engine: 'browser' };
   } catch (err) {
     await clearHeaderRules(jobId);

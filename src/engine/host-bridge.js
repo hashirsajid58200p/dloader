@@ -181,18 +181,27 @@ export function initEngineHostBridge({ hostKind }) {
   // Single-leader election via Web Locks API: guarantees that even if Firefox session-restore
   // or the user opens multiple `manager.html` tabs, STRICTLY ONE host spawns the Engine Worker
   // and handles `engine_host` commands. Standby tabs promote automatically if the leader closes/crashes.
+  //
+  // If the lock is held by a discarded zombie document, waiting forever leaves downloads stuck at
+  // Starting — fall back to becoming leader after a short wait (duplicate leaders are worse than
+  // a dead host; ensureEngineHost forceNew closes extras).
   if (typeof navigator !== 'undefined' && navigator.locks?.request) {
-    navigator.locks.request('dloader_engine_host_leader', async () => {
+    let lockedIn = false;
+    const lockWait = navigator.locks.request('dloader_engine_host_leader', async () => {
+      lockedIn = true;
       if (disposed) return;
       becomeLeader();
       await new Promise((resolve) => {
         releaseLeaderLock = () => resolve(undefined);
         if (disposed) resolve(undefined);
       });
-    }).catch(() => {
-      // Fallback if Web Locks is unavailable in a restricted context
-      becomeLeader();
     });
+    lockWait.catch(() => {
+      if (!disposed && !isLeader) becomeLeader();
+    });
+    setTimeout(() => {
+      if (!disposed && !isLeader && !lockedIn) becomeLeader();
+    }, 2500);
   } else {
     becomeLeader();
   }

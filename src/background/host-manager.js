@@ -83,18 +83,35 @@ export async function pingEngineHost(timeoutMs = HOST_HEARTBEAT.PING_TIMEOUT_MS)
 }
 
 /**
- * Open or focus the Firefox / Chrome Download Manager tab.
- * @param {boolean} [focus]
+ * Close every Manager tab for this extension (releases Web Locks held by zombie hosts).
  */
-export async function ensureManagerTab(focus = false) {
+export async function closeAllManagerTabs() {
   const targetUrl = chrome.runtime.getURL(HOST_URLS.MANAGER);
   const existing = await chrome.tabs.query({ url: targetUrl });
-  if (existing.length > 0 && existing[0].id != null) {
-    if (focus) await chrome.tabs.update(existing[0].id, { active: true });
-    return existing[0];
+  await Promise.all(
+    existing.map((t) => (t.id != null ? chrome.tabs.remove(t.id).catch(() => {}) : Promise.resolve()))
+  );
+}
+
+/**
+ * Open or focus the Firefox / Chrome Download Manager tab.
+ * @param {boolean} [focus]
+ * @param {{ forceNew?: boolean }} [opts] forceNew closes existing Manager tabs first (Firefox zombie recovery)
+ */
+export async function ensureManagerTab(focus = false, opts = {}) {
+  const targetUrl = chrome.runtime.getURL(HOST_URLS.MANAGER);
+  if (opts.forceNew) {
+    await closeAllManagerTabs();
+    await new Promise((r) => setTimeout(r, 300));
+  } else {
+    const existing = await chrome.tabs.query({ url: targetUrl });
+    if (existing.length > 0 && existing[0].id != null) {
+      if (focus) await chrome.tabs.update(existing[0].id, { active: true });
+      return existing[0];
+    }
   }
   const tab = await chrome.tabs.create({ url: targetUrl, active: focus });
-  await new Promise((r) => setTimeout(r, 450));
+  await new Promise((r) => setTimeout(r, 700));
   return tab;
 }
 
@@ -124,6 +141,20 @@ async function ensureOffscreenHost(forceRecreate = false) {
 }
 
 /**
+ * @param {number} attempts
+ * @param {number} pingMs
+ * @returns {Promise<boolean>}
+ */
+async function pingUntilReady(attempts, pingMs) {
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const pong = await pingEngineHost(pingMs);
+    if (pong) return true;
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  return false;
+}
+
+/**
  * Ensure the engine host (Chrome Offscreen Document or Firefox Manager Tab) is alive and responding.
  * If the host is dead or unresponsive, respawns it and invokes `onRespawn` (triggering recovery).
  * @param {{ forceRespawn?: boolean, onRespawn?: () => Promise<void> | void }} [opts]
@@ -147,10 +178,10 @@ export async function ensureEngineHost(opts = {}) {
     } else {
       creatingHostPromise = (async () => {
         if (IS_FIREFOX) {
-          // Firefox engine host IS the Manager tab. Open it and give the bridge time
-          // to acquire the Web Lock + spawn the worker (temporary add-ons are slower).
-          await ensureManagerTab(true);
-          await new Promise((r) => setTimeout(r, 900));
+          // Firefox engine host IS the Manager tab. forceNew on respawn so a zombie tab
+          // holding the Web Lock cannot block a fresh leader forever.
+          await ensureManagerTab(true, { forceNew: forceRespawn });
+          await new Promise((r) => setTimeout(r, 1200));
         } else {
           await ensureOffscreenHost(forceRespawn);
         }
@@ -163,15 +194,21 @@ export async function ensureEngineHost(opts = {}) {
       }
     }
 
-    // Verify new host responds to ping (retry briefly while worker initializes)
-    const pingAttempts = IS_FIREFOX ? 12 : 6;
-    for (let attempt = 0; attempt < pingAttempts; attempt++) {
-      const pong = await pingEngineHost(800);
-      if (pong) {
+    const pingAttempts = IS_FIREFOX ? 16 : 6;
+    if (await pingUntilReady(pingAttempts, 900)) {
+      if (onRespawn) await onRespawn();
+      return true;
+    }
+
+    // Firefox: existing Manager may be a discarded/zombie tab that still holds the Web Lock.
+    // Hard-reset all Manager tabs and try one more warm-up cycle.
+    if (IS_FIREFOX) {
+      await ensureManagerTab(true, { forceNew: true });
+      await new Promise((r) => setTimeout(r, 1800));
+      if (await pingUntilReady(20, 900)) {
         if (onRespawn) await onRespawn();
         return true;
       }
-      await new Promise((r) => setTimeout(r, 250));
     }
 
     return false;
@@ -188,10 +225,10 @@ export async function sendToEngineHost(payload, opts = {}) {
   if (opts.ensureAlive) {
     const alive = await ensureEngineHost({ onRespawn: opts.onRespawn });
     if (!alive) {
-      throw new Error('Engine host failed to become ready');
+      throw new Error('Engine host failed to become ready — open Manager and retry');
     }
   }
-  const timeoutMs = opts.timeoutMs ?? 15000;
+  const timeoutMs = opts.timeoutMs ?? 20000;
   const messagePromise = chrome.runtime.sendMessage({
     target: 'engine_host',
     ...payload
@@ -206,6 +243,20 @@ export async function sendToEngineHost(payload, opts = {}) {
     action === 'START_OFFSCREEN_DOWNLOAD' ||
     action === 'START_WORKER_DOWNLOAD';
   if (isStart && (!resp || resp.ok !== true)) {
+    // One hard respawn + retry for Firefox zombie hosts that passed ping then died.
+    if (IS_FIREFOX && opts.ensureAlive) {
+      const alive = await ensureEngineHost({ forceRespawn: true, onRespawn: opts.onRespawn });
+      if (alive) {
+        const retry = await Promise.race([
+          chrome.runtime.sendMessage({ target: 'engine_host', ...payload }),
+          new Promise((_, reject) => {
+            setTimeout(() => reject(new Error('Engine host retry timeout')), timeoutMs);
+          })
+        ]);
+        if (retry?.ok) return retry;
+        throw new Error(retry?.error || resp?.error || 'Engine host did not acknowledge start');
+      }
+    }
     throw new Error(resp?.error || 'Engine host did not acknowledge start');
   }
   return resp;

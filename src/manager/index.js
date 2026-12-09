@@ -62,13 +62,17 @@ function applyTheme(mode) {
   document.documentElement.classList.toggle('dark', mode !== 'light');
 }
 
+const BUILD_STAMP = typeof __BUILD_STAMP__ !== 'undefined' ? String(__BUILD_STAMP__) : '';
+
 function renderEngine(status) {
+  // Stamp proves the temporary add-on actually reloaded (e.g. "03-09 13:30").
+  const stamp = BUILD_STAMP ? ` · ${BUILD_STAMP.slice(5, 16).replace('T', ' ')}` : '';
   if (status?.connected) {
     const extras = [status.ytDlp ? `yt-dlp ${status.ytDlp}` : 'yt-dlp', status.aria2c ? 'aria2c' : null].filter(Boolean).join(' · ');
-    els.enginePill.textContent = `Native · ${extras}`;
+    els.enginePill.textContent = `Native · ${extras}${stamp}`;
     els.enginePill.className = 'h-8 px-3 rounded bg-raised border border-positive/25 text-[12px] text-positive font-mono inline-flex items-center leading-none';
   } else {
-    els.enginePill.textContent = 'Browser Mode · durable OPFS engine';
+    els.enginePill.textContent = `Browser Mode · OPFS${stamp}`;
     els.enginePill.className = 'h-8 px-3 rounded bg-raised border border-line text-[12px] text-ink-secondary font-mono inline-flex items-center leading-none';
   }
 }
