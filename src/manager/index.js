@@ -1,14 +1,16 @@
-// Dloader Persistent Download Manager Page (Full-tab UI + Persistent Engine Worker Host on Firefox)
+// Dloader Download Manager — IDM-style queue (journal view) + Firefox engine host
 
 import { STORAGE_KEYS } from '../shared/constants.js';
 import {
   DEFAULT_SETTINGS,
   formatBytes,
-  formatEta,
   formatSpeed
 } from '../shared/schema.js';
+import { LIVE_RING_CAPACITY, pushSpeedSample } from '../shared/speed-samples.js';
 import { isJobStorageChange, listJobs } from '../shared/storage.js';
 import { initEngineHostBridge } from '../engine/host-bridge.js';
+import { renderJobCard } from '../ui/job-card.js';
+import { createSpeedGraph } from '../ui/speed-graph.js';
 
 const IS_FIREFOX = typeof __IS_FIREFOX__ !== 'undefined'
   ? __IS_FIREFOX__
@@ -24,8 +26,27 @@ const els = {
   queue: document.getElementById('mgr-queue'),
   history: document.getElementById('mgr-history'),
   clearDone: document.getElementById('mgr-clear-done'),
-  clearHistory: document.getElementById('mgr-clear-history')
+  clearHistory: document.getElementById('mgr-clear-history'),
+  recoveryBanner: document.getElementById('mgr-recovery-banner'),
+  recoveryText: document.getElementById('mgr-recovery-text'),
+  resumeAll: document.getElementById('mgr-resume-all'),
+  dismissRecovery: document.getElementById('mgr-dismiss-recovery'),
+  incognitoWarn: document.getElementById('mgr-incognito-warn'),
+  globalLimit: document.getElementById('mgr-global-limit'),
+  globalThreads: document.getElementById('mgr-global-threads'),
+  autoResume: document.getElementById('mgr-auto-resume'),
+  globalSpeed: document.getElementById('mgr-global-speed'),
+  globalGraphCanvas: document.getElementById('mgr-global-graph')
 };
+
+/** @type {any[]} */
+let latestJobs = [];
+/** @type {Map<string, Array<{ t: number, bps: number }>>} */
+const liveSpeedByJob = new Map();
+/** @type {Array<{ t: number, bps: number }>} */
+let liveGlobalSpeed = [];
+/** @type {ReturnType<typeof createSpeedGraph> | null} */
+let globalGraph = null;
 
 function sendMsg(payload) {
   return new Promise((resolve) => {
@@ -47,16 +68,106 @@ function renderEngine(status) {
     els.enginePill.textContent = `Native · ${extras}`;
     els.enginePill.className = 'h-8 px-3 rounded bg-raised border border-positive/25 text-[12px] text-positive font-mono inline-flex items-center leading-none';
   } else {
-    els.enginePill.textContent = 'Browser Mode (keep tab open for large HLS)';
+    els.enginePill.textContent = 'Browser Mode · durable OPFS engine';
     els.enginePill.className = 'h-8 px-3 rounded bg-raised border border-line text-[12px] text-ink-secondary font-mono inline-flex items-center leading-none';
   }
 }
 
+/**
+ * @param {any} banner
+ */
+function renderRecoveryBanner(banner) {
+  if (!els.recoveryBanner || !els.recoveryText) return;
+  if (!banner || banner.dismissed || (banner.recoveredCount <= 0 && banner.missingFinalCount <= 0 && banner.needsRefreshCount <= 0)) {
+    els.recoveryBanner.classList.add('hidden');
+    els.recoveryBanner.classList.remove('flex');
+    return;
+  }
+  const parts = [];
+  if (banner.recoveredCount > 0) {
+    parts.push(`Recovered ${banner.recoveredCount} download${banner.recoveredCount === 1 ? '' : 's'} — resume to continue from the last durable chunk`);
+  }
+  if (banner.needsRefreshCount > 0) parts.push(`${banner.needsRefreshCount} need a fresh URL`);
+  if (banner.missingFinalCount > 0) {
+    parts.push(`${banner.missingFinalCount} completed file${banner.missingFinalCount === 1 ? '' : 's'} missing from disk`);
+  }
+  els.recoveryText.textContent = `${parts.join('. ')}.`;
+  els.recoveryBanner.classList.remove('hidden');
+  els.recoveryBanner.classList.add('flex');
+}
+
+/**
+ * @param {any} job
+ * @param {import('../ui/job-card.js').JobCardAction} action
+ * @param {number} [value]
+ */
+async function handleJobAction(action, job, value) {
+  switch (action) {
+    case 'pause':
+      await sendMsg({ action: 'PAUSE_JOB', jobId: job.id });
+      break;
+    case 'resume':
+      await sendMsg({ action: 'RESUME_JOB', jobId: job.id });
+      break;
+    case 'refresh':
+      await sendMsg({ action: 'REFRESH_JOB', jobId: job.id });
+      break;
+    case 'restart':
+      await sendMsg({ action: 'REFRESH_JOB', jobId: job.id, acceptRestart: true });
+      break;
+    case 'retry':
+      await sendMsg({ action: 'RETRY_JOB', jobId: job.id });
+      break;
+    case 'cancel':
+      await sendMsg({ action: 'CANCEL_JOB', jobId: job.id });
+      break;
+    case 'open':
+      await sendMsg({ action: 'OPEN_DOWNLOAD', filePath: job.filePath, downloadId: job.downloadId });
+      break;
+    case 'show':
+      await sendMsg({ action: 'SHOW_DOWNLOAD', filePath: job.filePath, downloadId: job.downloadId });
+      break;
+    case 'speed':
+      await sendMsg({ action: 'SET_SPEED_LIMIT', jobId: job.id, bytesPerSec: value || 0 });
+      break;
+    case 'connections':
+      await sendMsg({ action: 'SET_JOB_CONNECTIONS', jobId: job.id, connections: value || 4 });
+      break;
+    default:
+      break;
+  }
+}
+
 function renderQueue(jobs) {
+  latestJobs = jobs || [];
   els.queue.replaceChildren();
-  const active = jobs.filter((j) => j.status === 'downloading' || j.status === 'muxing' || j.status === 'paused' || j.status === 'waiting').length;
+
+  const active = jobs.filter((j) =>
+    j.status === 'downloading' ||
+    j.status === 'muxing' ||
+    j.status === 'paused' ||
+    j.status === 'waiting' ||
+    j.status === 'needs_refresh'
+  ).length;
   els.queueCount.textContent = `${active} active · ${jobs.length} total`;
   document.title = active > 0 ? `(${active}) Dloader — Download Manager` : 'Dloader — Download Manager';
+
+  // Live speed samples for graphs
+  const now = Date.now();
+  let globalBps = 0;
+  for (const job of jobs) {
+    if (job.status === 'downloading' && job.speedBps > 0) {
+      globalBps += job.speedBps;
+      const ring = liveSpeedByJob.get(job.id) || [];
+      liveSpeedByJob.set(job.id, pushSpeedSample(ring, { t: now, bps: job.speedBps }, LIVE_RING_CAPACITY));
+    }
+  }
+  liveGlobalSpeed = pushSpeedSample(liveGlobalSpeed, { t: now, bps: globalBps }, LIVE_RING_CAPACITY);
+  if (els.globalSpeed) els.globalSpeed.textContent = formatSpeed(globalBps) || '0 B/s';
+  if (globalGraph) {
+    const hist = liveGlobalSpeed.length > 1 ? liveGlobalSpeed : [];
+    globalGraph.draw(hist);
+  }
 
   if (jobs.length === 0) {
     const empty = document.createElement('div');
@@ -74,131 +185,13 @@ function renderQueue(jobs) {
   }
 
   for (const job of jobs) {
-    const isDone = job.status === 'completed';
-    const isErr = job.status === 'error';
-    const isMux = job.status === 'muxing';
-    const isPaused = job.status === 'paused';
-    const isWaiting = job.status === 'waiting';
-    const pct = Math.max(0, Math.min(100, Math.round(job.progress || 0)));
-
-    const card = document.createElement('div');
-    card.className = 'bg-surface border border-line rounded-lg p-4 flex flex-col gap-3';
-
-    const top = document.createElement('div');
-    top.className = 'flex items-center justify-between gap-3';
-
-    const titleWrap = document.createElement('div');
-    titleWrap.className = 'min-w-0 flex-1 flex items-center gap-2';
-
-    if (isDone) {
-      const okIcon = document.createElement('span');
-      okIcon.className = 'icon-[lucide--check-circle-2] w-4 h-4 text-positive shrink-0';
-      titleWrap.appendChild(okIcon);
-    }
-
-    const title = document.createElement('p');
-    title.className = 'text-[13px] font-medium text-ink leading-none truncate';
-    title.title = job.filename;
-    title.textContent = job.filename;
-    titleWrap.appendChild(title);
-
-    const actions = document.createElement('div');
-    actions.className = 'flex items-center gap-2 shrink-0';
-
-    if (!isDone && !isErr) {
-      const pctEl = document.createElement('span');
-      const pctTone = (isMux || isWaiting) ? 'text-gold' : (isPaused ? 'text-ink-muted' : 'text-accent');
-      pctEl.className = `text-[13px] font-mono font-semibold leading-none tabular-nums mr-1 ${pctTone}`;
-      pctEl.textContent = `${pct}%`;
-      actions.appendChild(pctEl);
-    }
-
-    if (isDone && (job.filePath || job.downloadId)) {
-      actions.appendChild(actionBtn('Open', () => sendMsg({ action: 'OPEN_DOWNLOAD', filePath: job.filePath, downloadId: job.downloadId }), 'primary'));
-      actions.appendChild(actionBtn('Show in folder', () => sendMsg({ action: 'SHOW_DOWNLOAD', filePath: job.filePath, downloadId: job.downloadId })));
-    } else if (isErr) {
-      actions.appendChild(actionBtn('Resume', () => sendMsg({ action: 'RETRY_JOB', jobId: job.id }), 'primary'));
-    } else if (job.status === 'downloading') {
-      actions.appendChild(actionBtn('Pause', () => sendMsg({ action: 'PAUSE_JOB', jobId: job.id })));
-    } else if (isPaused || isWaiting) {
-      actions.appendChild(actionBtn('Resume', () => sendMsg({ action: 'RESUME_JOB', jobId: job.id }), 'primary'));
-    }
-
-    actions.appendChild(actionBtn(isDone || isErr ? 'Remove' : 'Cancel', () => sendMsg({ action: 'CANCEL_JOB', jobId: job.id }), 'danger'));
-
-    top.append(titleWrap, actions);
-    card.appendChild(top);
-
-    if (isDone) {
-      const foot = document.createElement('div');
-      foot.className = 'flex items-center justify-between text-[12px] font-mono leading-none tabular-nums text-ink-muted';
-      const left = document.createElement('span');
-      left.className = 'text-positive';
-      left.textContent = ['Saved', formatBytes(job.totalBytes)].filter(Boolean).join(' · ');
-      const right = document.createElement('span');
-      right.textContent = job.engine === 'native' ? 'Native Engine' : 'Browser Engine';
-      foot.append(left, right);
-      card.appendChild(foot);
-    } else {
-      const track = document.createElement('div');
-      track.className = 'dl-track';
-      const fill = document.createElement('div');
-      const stateCls = isErr
-        ? 'is-error'
-        : (isWaiting ? 'is-waiting' : (isPaused ? 'is-paused' : (isMux ? 'is-muxing' : 'is-active')));
-      fill.className = `dl-fill ${stateCls}`;
-      fill.style.width = `${Math.max(3, pct)}%`;
-      track.appendChild(fill);
-      card.appendChild(track);
-
-      const foot = document.createElement('div');
-      foot.className = 'flex items-center justify-between gap-3 text-[12px] font-mono leading-none tabular-nums';
-
-      const leftStat = document.createElement('span');
-      const rightStat = document.createElement('span');
-      rightStat.className = 'text-ink-secondary shrink-0';
-
-      if (isErr) {
-        leftStat.className = 'text-negative font-sans';
-        leftStat.textContent = job.error || 'Download failed';
-      } else if (isWaiting) {
-        leftStat.className = 'text-gold';
-        leftStat.textContent = 'Waiting for internet — will auto-resume';
-        if (job.downloadedBytes > 0) {
-          rightStat.textContent = job.totalBytes > 0
-            ? `${formatBytes(job.downloadedBytes)} / ${formatBytes(job.totalBytes)}`
-            : formatBytes(job.downloadedBytes);
-        }
-      } else if (isMux) {
-        leftStat.className = 'text-gold';
-        leftStat.textContent = 'Merging audio & video';
-      } else if (isPaused) {
-        leftStat.className = 'text-ink-muted';
-        leftStat.textContent = job.downloadedBytes > 0 && job.totalBytes > 0
-          ? `${formatBytes(job.downloadedBytes)} / ${formatBytes(job.totalBytes)}`
-          : 'Paused — saved on disk';
-        rightStat.textContent = 'Paused';
-      } else {
-        leftStat.className = 'text-ink-muted';
-        const leftParts = [];
-        if (job.downloadedBytes > 0 && job.totalBytes > 0) {
-          leftParts.push(`${formatBytes(job.downloadedBytes)} / ${formatBytes(job.totalBytes)}`);
-        } else if (job.downloadedBytes > 0) {
-          leftParts.push(formatBytes(job.downloadedBytes));
-        }
-        if (job.segmentsTotal > 0) leftParts.push(`${job.segmentsDone}/${job.segmentsTotal} chunks`);
-        leftStat.textContent = leftParts.join(' · ') || 'Starting…';
-
-        const rightParts = [];
-        if (job.speedBps > 0) rightParts.push(formatSpeed(job.speedBps));
-        if (job.eta > 0) rightParts.push(`${formatEta(job.eta)} left`);
-        rightStat.textContent = rightParts.join(' · ');
+    const card = renderJobCard(job, {
+      mode: 'full',
+      liveSpeedSamples: liveSpeedByJob.get(job.id) || job.speedHistory || [],
+      onAction: (action, j, value) => {
+        handleJobAction(action, j, value).catch(() => {});
       }
-
-      foot.append(leftStat, rightStat);
-      card.appendChild(foot);
-    }
-
+    });
     els.queue.appendChild(card);
   }
 }
@@ -241,13 +234,9 @@ function renderHistory(items) {
 function actionBtn(text, onClick, variant = 'neutral') {
   const b = document.createElement('button');
   b.type = 'button';
-  if (variant === 'primary') {
-    b.className = 'dl-btn dl-btn-md dl-btn-primary';
-  } else if (variant === 'danger') {
-    b.className = 'dl-btn dl-btn-md dl-btn-danger';
-  } else {
-    b.className = 'dl-btn dl-btn-md dl-btn-secondary';
-  }
+  if (variant === 'primary') b.className = 'dl-btn dl-btn-md dl-btn-primary';
+  else if (variant === 'danger') b.className = 'dl-btn dl-btn-md dl-btn-danger';
+  else b.className = 'dl-btn dl-btn-md dl-btn-secondary';
   const lbl = document.createElement('span');
   lbl.className = 'dl-btn-label';
   lbl.textContent = text;
@@ -256,18 +245,49 @@ function actionBtn(text, onClick, variant = 'neutral') {
   return b;
 }
 
+/**
+ * @param {any} settings
+ * @param {Array<{ t: number, bps: number }>} [globalHist]
+ */
+function applySettingsControls(settings, globalHist) {
+  if (els.globalLimit) {
+    els.globalLimit.value = settings.speedLimitBps > 0
+      ? String(Math.round(settings.speedLimitBps / 1024))
+      : '0';
+  }
+  if (els.globalThreads) els.globalThreads.value = String(settings.threads || 4);
+  if (els.autoResume) els.autoResume.checked = Boolean(settings.auto_resume_recovered);
+  if (globalHist?.length && liveGlobalSpeed.length < 2) {
+    liveGlobalSpeed = [...globalHist];
+    globalGraph?.draw(liveGlobalSpeed);
+  }
+}
+
 async function refresh() {
-  const [sess, loc, jobs, ping] = await Promise.all([
+  const [sess, loc, jobs, ping, bannerResp] = await Promise.all([
     chrome.storage.session.get([STORAGE_KEYS.NATIVE_STATUS]),
-    chrome.storage.local.get([STORAGE_KEYS.HISTORY, STORAGE_KEYS.SETTINGS]),
+    chrome.storage.local.get([
+      STORAGE_KEYS.HISTORY,
+      STORAGE_KEYS.SETTINGS,
+      STORAGE_KEYS.RECOVERY_BANNER,
+      STORAGE_KEYS.GLOBAL_SPEED_HISTORY
+    ]),
     listJobs(),
-    sendMsg({ action: 'PING_NATIVE' })
+    sendMsg({ action: 'PING_NATIVE' }),
+    sendMsg({ action: 'GET_RECOVERY_BANNER' })
   ]);
   const settings = { ...DEFAULT_SETTINGS, ...(loc[STORAGE_KEYS.SETTINGS] || {}) };
   applyTheme(settings.themeMode);
+  applySettingsControls(settings, loc[STORAGE_KEYS.GLOBAL_SPEED_HISTORY] || []);
   renderEngine(ping?.nativeStatus || sess[STORAGE_KEYS.NATIVE_STATUS]);
   renderQueue(jobs);
   renderHistory(loc[STORAGE_KEYS.HISTORY] || []);
+  renderRecoveryBanner(bannerResp?.banner || loc[STORAGE_KEYS.RECOVERY_BANNER] || null);
+
+  if (els.incognitoWarn) {
+    const incognito = Boolean(chrome.extension?.inIncognitoContext);
+    els.incognitoWarn.classList.toggle('hidden', !incognito);
+  }
 }
 
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -278,11 +298,66 @@ chrome.storage.onChanged.addListener((changes, area) => {
       listJobs().then(renderQueue).catch(() => {});
     }
     if (changes[STORAGE_KEYS.HISTORY]) renderHistory(changes[STORAGE_KEYS.HISTORY].newValue || []);
-    if (changes[STORAGE_KEYS.SETTINGS]) applyTheme(changes[STORAGE_KEYS.SETTINGS].newValue?.themeMode);
+    if (changes[STORAGE_KEYS.SETTINGS]) {
+      const s = { ...DEFAULT_SETTINGS, ...(changes[STORAGE_KEYS.SETTINGS].newValue || {}) };
+      applyTheme(s.themeMode);
+      applySettingsControls(s);
+    }
+    if (changes[STORAGE_KEYS.RECOVERY_BANNER]) {
+      renderRecoveryBanner(changes[STORAGE_KEYS.RECOVERY_BANNER].newValue || null);
+    }
   }
 });
 
 els.clearDone.addEventListener('click', () => sendMsg({ action: 'CLEAR_COMPLETED_QUEUE' }));
 els.clearHistory.addEventListener('click', () => sendMsg({ action: 'CLEAR_HISTORY' }));
+els.resumeAll?.addEventListener('click', () => {
+  sendMsg({ action: 'RESUME_ALL_RECOVERED' }).then(() => refresh());
+});
+els.dismissRecovery?.addEventListener('click', () => {
+  sendMsg({ action: 'DISMISS_RECOVERY_BANNER' }).then(() => {
+    if (els.recoveryBanner) {
+      els.recoveryBanner.classList.add('hidden');
+      els.recoveryBanner.classList.remove('flex');
+    }
+  });
+});
 
-document.addEventListener('DOMContentLoaded', refresh);
+els.globalLimit?.addEventListener('change', () => {
+  const kb = Math.max(0, Number(els.globalLimit.value) || 0);
+  sendMsg({ action: 'SET_SPEED_LIMIT', bytesPerSec: kb * 1024 });
+});
+els.globalThreads?.addEventListener('change', () => {
+  sendMsg({ action: 'SAVE_SETTINGS', patch: { threads: Number(els.globalThreads.value) || 4 } });
+});
+els.autoResume?.addEventListener('change', () => {
+  sendMsg({ action: 'SAVE_SETTINGS', patch: { auto_resume_recovered: Boolean(els.autoResume.checked) } });
+});
+
+window.addEventListener('beforeunload', (ev) => {
+  const active = latestJobs.some(
+    (j) => j.status === 'downloading' || j.status === 'muxing' || j.status === 'waiting' || j.status === 'waiting_network'
+  );
+  if (!active) return;
+  ev.preventDefault();
+  ev.returnValue = '';
+});
+
+// Keyboard: focus queue cards with Tab (native); shortcuts for Resume all
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'r' && (ev.metaKey || ev.ctrlKey) && ev.shiftKey) {
+    ev.preventDefault();
+    sendMsg({ action: 'RESUME_ALL_RECOVERED' });
+  }
+});
+
+document.addEventListener('DOMContentLoaded', () => {
+  if (els.globalGraphCanvas) {
+    globalGraph = createSpeedGraph({
+      canvas: /** @type {HTMLCanvasElement} */ (els.globalGraphCanvas),
+      height: 56,
+      ariaLabel: 'Global download speed graph'
+    });
+  }
+  refresh();
+});

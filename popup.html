@@ -117,6 +117,20 @@
           </div>
         </div>
 
+        <!-- Global speed limit -->
+        <div class="h-12 px-4 flex items-center justify-between gap-3">
+          <span class="text-[13px] font-medium text-ink leading-none">Speed limit KB/s</span>
+          <input id="setting-speed-limit" type="number" min="0" step="64" placeholder="0=∞" class="h-8 w-[96px] bg-raised border border-line rounded text-[11px] font-mono text-ink placeholder:text-ink-muted px-2.5 focus:outline-none focus:border-line-strong tabular-nums" />
+        </div>
+
+        <!-- Auto-resume recovered -->
+        <div class="h-12 px-4 flex items-center justify-between gap-3">
+          <span class="text-[13px] font-medium text-ink leading-none">Auto-resume recovered</span>
+          <button id="setting-auto-resume" type="button" role="switch" aria-checked="false" class="toggle-track">
+            <span class="toggle-knob"></span>
+          </button>
+        </div>
+
         <!-- Minimum video size filter -->
         <div class="h-12 px-4 flex items-center justify-between gap-3">
           <span class="text-[13px] font-medium text-ink leading-none">Min video size</span>
@@ -128,6 +142,8 @@
           </select>
         </div>
       </div>
+
+      <p class="text-[11px] text-ink-muted px-1 leading-snug">Downloads save to the browser default Downloads folder. Open Manager for chunk map and speed graphs.</p>
 
       <div class="bg-surface border border-line rounded-lg divide-y divide-line">
         <button id="setting-shortcuts" type="button" class="w-full h-12 px-4 flex items-center justify-between text-left hover:bg-raised transition-colors rounded-t-lg">

@@ -10,6 +10,7 @@ import {
   formatSpeed
 } from '../shared/schema.js';
 import { isJobStorageChange, listJobs } from '../shared/storage.js';
+import { renderJobCard } from '../ui/job-card.js';
 
 function createIconSpan(iconClass, sizeClass = 'w-3.5 h-3.5') {
   const s = document.createElement('span');
@@ -73,6 +74,8 @@ const els = {
   settingEngineStatus: document.getElementById('setting-engine-status'),
   settingEngineCheck: document.getElementById('setting-engine-check'),
   settingMinSize: document.getElementById('setting-min-size'),
+  settingSpeedLimit: document.getElementById('setting-speed-limit'),
+  settingAutoResume: document.getElementById('setting-auto-resume'),
   settingShortcuts: document.getElementById('setting-shortcuts'),
   settingClearHistory: document.getElementById('setting-clear-history')
 };
@@ -530,7 +533,7 @@ function renderQueue() {
   container.replaceChildren();
 
   const jobs = state.queue || [];
-  const activeCount = jobs.filter((j) => j.status === 'downloading' || j.status === 'muxing' || j.status === 'paused' || j.status === 'waiting').length;
+  const activeCount = jobs.filter((j) => j.status === 'downloading' || j.status === 'muxing' || j.status === 'paused' || j.status === 'waiting' || j.status === 'needs_refresh').length;
 
   els.queueBadge.textContent = String(activeCount);
   els.queueBadge.classList.toggle('hidden', activeCount === 0);
@@ -555,157 +558,23 @@ function renderQueue() {
     return;
   }
 
-  els.clearCompletedBtn.classList.toggle('hidden', !jobs.some((j) => j.status === 'completed' || j.status === 'error'));
+  els.clearCompletedBtn.classList.toggle('hidden', !jobs.some((j) => j.status === 'completed' || j.status === 'error' || j.status === 'needs_refresh'));
   els.queueSummary.textContent = `${activeCount} active · ${jobs.length} total`;
 
   for (const job of jobs) {
-    const isDone = job.status === 'completed';
-    const isErr = job.status === 'error';
-    const isMux = job.status === 'muxing';
-    const isPaused = job.status === 'paused';
-    const isWaiting = job.status === 'waiting';
-    const pct = Math.max(0, Math.min(100, Math.round(job.progress || 0)));
-
-    const card = document.createElement('div');
-    card.className = 'bg-surface border border-line rounded-lg p-3 flex flex-col gap-3 shrink-0';
-
-    // Top row: filename + percentage / status + flush-right controls
-    const top = document.createElement('div');
-    top.className = 'flex items-center justify-between gap-2';
-
-    const titleWrap = document.createElement('div');
-    titleWrap.className = 'min-w-0 flex-1 flex items-center gap-1.5';
-
-    if (isDone) {
-      const okIcon = document.createElement('span');
-      okIcon.className = 'icon-[lucide--check-circle-2] w-3.5 h-3.5 text-positive shrink-0';
-      titleWrap.appendChild(okIcon);
-    }
-
-    const name = document.createElement('p');
-    name.className = 'text-[12px] font-medium text-ink leading-none truncate';
-    name.title = job.filename;
-    name.textContent = job.filename;
-    titleWrap.appendChild(name);
-
-    const rightGroup = document.createElement('div');
-    rightGroup.className = 'flex items-center gap-2 shrink-0';
-
-    if (!isDone && !isErr) {
-      const pctEl = document.createElement('span');
-      const pctTone = (isMux || isWaiting) ? 'text-gold' : (isPaused ? 'text-ink-muted' : 'text-accent');
-      pctEl.className = `text-[12px] font-mono font-semibold leading-none tabular-nums ${pctTone}`;
-      pctEl.textContent = `${pct}%`;
-      rightGroup.appendChild(pctEl);
-    }
-
-    const ctrl = document.createElement('div');
-    ctrl.className = 'flex items-center gap-1.5 shrink-0';
-
-    if (job.status === 'downloading') {
-      ctrl.appendChild(iconButton('pause', 'Pause', async () => {
-        await sendMsg({ action: 'PAUSE_JOB', jobId: job.id });
-      }));
-    } else if (isPaused || isWaiting) {
-      ctrl.appendChild(iconButton('play', 'Resume', async () => {
-        await sendMsg({ action: 'RESUME_JOB', jobId: job.id });
-      }, 'primary'));
-    } else if (isErr) {
-      ctrl.appendChild(iconButton('rotate-cw', 'Resume / Retry', async () => {
-        await sendMsg({ action: 'RETRY_JOB', jobId: job.id });
-      }, 'primary'));
-    } else if (isDone && (job.filePath || job.downloadId)) {
-      ctrl.appendChild(iconButton('folder-open', 'Show in folder', async () => {
-        await sendMsg({ action: 'SHOW_DOWNLOAD', filePath: job.filePath, downloadId: job.downloadId });
-      }));
-    }
-
-    ctrl.appendChild(iconButton('x', isDone ? 'Remove' : 'Cancel', async () => {
-      await sendMsg({ action: 'CANCEL_JOB', jobId: job.id });
-    }));
-
-    rightGroup.appendChild(ctrl);
-    top.append(titleWrap, rightGroup);
-    card.appendChild(top);
-
-    if (isDone) {
-      const meta = document.createElement('div');
-      meta.className = 'flex items-center justify-between text-[11px] font-mono leading-none tabular-nums text-ink-muted';
-      const leftMeta = document.createElement('span');
-      leftMeta.className = 'text-positive';
-      leftMeta.textContent = ['Saved', formatBytes(job.totalBytes)].filter(Boolean).join(' · ');
-      const rightMeta = document.createElement('span');
-      rightMeta.textContent = job.engine === 'native' ? 'Native' : 'Browser';
-      meta.append(leftMeta, rightMeta);
-      card.appendChild(meta);
-    } else {
-      // Precision recessed progress meter
-      const track = document.createElement('div');
-      track.className = 'dl-track';
-
-      const fill = document.createElement('div');
-      const stateCls = isErr
-        ? 'is-error'
-        : (isWaiting ? 'is-waiting' : (isPaused ? 'is-paused' : (isMux ? 'is-muxing' : 'is-active')));
-      fill.className = `dl-fill ${stateCls}`;
-      fill.style.width = `${Math.max(3, pct)}%`;
-
-      track.appendChild(fill);
-      card.appendChild(track);
-
-      // Clean 2-column telemetry strip
-      const foot = document.createElement('div');
-      foot.className = 'flex items-center justify-between gap-2 text-[11px] font-mono leading-none tabular-nums';
-
-      const leftStat = document.createElement('span');
-      const rightStat = document.createElement('span');
-      rightStat.className = 'text-ink-muted shrink-0';
-
-      if (isErr) {
-        leftStat.className = 'text-negative truncate font-sans';
-        leftStat.textContent = job.error || 'Download failed';
-      } else if (isWaiting) {
-        leftStat.className = 'text-gold truncate';
-        leftStat.textContent = 'Waiting for internet…';
-        if (job.downloadedBytes > 0) {
-          rightStat.textContent = job.totalBytes > 0
-            ? `${formatBytes(job.downloadedBytes)} / ${formatBytes(job.totalBytes)}`
-            : formatBytes(job.downloadedBytes);
-        }
-      } else if (isMux) {
-        leftStat.className = 'text-gold';
-        leftStat.textContent = 'Merging audio & video';
-      } else if (isPaused) {
-        leftStat.className = 'text-ink-muted';
-        leftStat.textContent = job.downloadedBytes > 0 && job.totalBytes > 0
-          ? `${formatBytes(job.downloadedBytes)} / ${formatBytes(job.totalBytes)}`
-          : 'Paused';
-        rightStat.textContent = 'Paused';
-      } else {
-        leftStat.className = 'text-ink-muted truncate';
-        if (job.downloadedBytes > 0 && job.totalBytes > 0) {
-          leftStat.textContent = `${formatBytes(job.downloadedBytes)} / ${formatBytes(job.totalBytes)}`;
-        } else if (job.segmentsTotal > 0) {
-          leftStat.textContent = `${job.segmentsDone}/${job.segmentsTotal} chunks`;
-        } else if (job.downloadedBytes > 0) {
-          leftStat.textContent = formatBytes(job.downloadedBytes);
-        } else {
-          leftStat.textContent = 'Starting…';
-        }
-
-        const rightParts = [];
-        if (job.speedBps > 0) rightParts.push(formatSpeed(job.speedBps));
-        if (job.eta > 0) rightParts.push(`${formatEta(job.eta)} left`);
-        if (rightParts.length > 0) {
-          rightStat.className = 'text-ink-secondary shrink-0';
-          rightStat.textContent = rightParts.join(' · ');
-        }
+    const card = renderJobCard(job, {
+      mode: 'compact',
+      onAction: async (action, j) => {
+        if (action === 'pause') await sendMsg({ action: 'PAUSE_JOB', jobId: j.id });
+        else if (action === 'resume') await sendMsg({ action: 'RESUME_JOB', jobId: j.id });
+        else if (action === 'refresh') await sendMsg({ action: 'REFRESH_JOB', jobId: j.id });
+        else if (action === 'restart') await sendMsg({ action: 'REFRESH_JOB', jobId: j.id, acceptRestart: true });
+        else if (action === 'retry') await sendMsg({ action: 'RETRY_JOB', jobId: j.id });
+        else if (action === 'cancel') await sendMsg({ action: 'CANCEL_JOB', jobId: j.id });
+        else if (action === 'open') await sendMsg({ action: 'OPEN_DOWNLOAD', filePath: j.filePath, downloadId: j.downloadId });
+        else if (action === 'show') await sendMsg({ action: 'SHOW_DOWNLOAD', filePath: j.filePath, downloadId: j.downloadId });
       }
-
-      foot.append(leftStat, rightStat);
-      card.appendChild(foot);
-    }
-
+    });
     container.appendChild(card);
   }
 }
@@ -805,6 +674,12 @@ function renderSettings() {
     els.settingProxy.value = s.proxyUrl || '';
   }
   els.settingMinSize.value = String(s.minSizeBytes || DEFAULT_SETTINGS.minSizeBytes);
+  if (els.settingSpeedLimit && document.activeElement !== els.settingSpeedLimit) {
+    els.settingSpeedLimit.value = s.speedLimitBps > 0 ? String(Math.round(s.speedLimitBps / 1024)) : '';
+  }
+  if (els.settingAutoResume) {
+    els.settingAutoResume.setAttribute('aria-checked', String(Boolean(s.auto_resume_recovered)));
+  }
 
   document.querySelectorAll('.thread-opt').forEach((btn) => {
     const selected = Number(btn.dataset.threads) === Number(s.threads || 8);
@@ -941,6 +816,17 @@ function wireEvents() {
 
   els.settingMinSize.addEventListener('change', () => {
     updateSetting({ minSizeBytes: Number(els.settingMinSize.value) });
+  });
+
+  els.settingSpeedLimit?.addEventListener('change', () => {
+    const kb = Math.max(0, Number(els.settingSpeedLimit.value) || 0);
+    const bytesPerSec = kb * 1024;
+    updateSetting({ speedLimitBps: bytesPerSec });
+    sendMsg({ action: 'SET_SPEED_LIMIT', bytesPerSec });
+  });
+
+  els.settingAutoResume?.addEventListener('click', () => {
+    updateSetting({ auto_resume_recovered: !state.settings.auto_resume_recovered });
   });
 
   els.settingShortcuts.addEventListener('click', () => {
