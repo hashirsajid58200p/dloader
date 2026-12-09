@@ -113,6 +113,34 @@ companion\install.bat
 
 ---
 
+## Chaos Benchmarks (Reliability Proof)
+
+Reproduce the Phase 7 reliability numbers locally (requires Playwright Chromium/Chrome for Testing + Firefox):
+
+```bash
+npm run build
+# Playwright Chromium must support --load-extension (branded Chrome 137+ does not).
+npx playwright install chromium firefox
+
+# Full sparse matrix (direct, large direct, HLS, AES, DASH, split × Chromium/Firefox)
+npm run chaos -- --matrix phase7 --browser all --size-mb 3 --large-size-mb 48 \
+  --out bench/results/phase7-matrix
+
+# ≥100 seeded randomized runs per major fault class (crash / network / server / constraint)
+npm run chaos -- --matrix randomized --browser all --runs-per-class 100 --seed 20261209 \
+  --size-mb 3 --large-size-mb 32 --out bench/results/phase7-random
+
+# Single large direct file (2 GiB+)
+npm run chaos -- --browser all --type direct-large --fault none,sigkill,drop \
+  --large-size-mb 2048 --out bench/results/phase7-large
+```
+
+Reports are written as JSON + Markdown under `bench/results/`. Compare against the Phase 0 baseline (`bench/results/baseline.json`). Manual hard power-loss steps live in [`docs/testing/POWER_LOSS.md`](./docs/testing/POWER_LOSS.md).
+
+**Honest limits:** no downloading while the browser is closed; servers without `Range` are non-resumable (reported honestly); live HLS is best-effort; incognito storage is ephemeral.
+
+---
+
 ## Project Structure
 
 ```text

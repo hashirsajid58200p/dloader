@@ -184,6 +184,22 @@ self.onmessage = (event) => {
       const jobId = String(msg.jobId || '');
       if (!jobId) return;
 
+      // Local chaos only: allow testserver hosts to inject a fake storage.estimate().
+      const chaosEstimate = msg.format?.__chaosStorageEstimate;
+      const host = String(msg.host || '');
+      if (
+        chaosEstimate &&
+        typeof chaosEstimate === 'object' &&
+        (host === '127.0.0.1' || host === 'localhost')
+      ) {
+        durableStore.setStorageManager({
+          estimate: async () => ({
+            usage: Number(chaosEstimate.usage) || 0,
+            quota: Number(chaosEstimate.quota) || 0
+          })
+        });
+      }
+
       const protocol = String(msg.format?.protocol || 'direct');
       const isDirectRange = protocol === 'direct' && !msg.format?.audioUrl;
       const isSegmentDurable = protocol === 'hls' || protocol === 'dash' || protocol === 'split';
@@ -329,6 +345,23 @@ self.onmessage = (event) => {
             result: { ok: false, error: err?.message || String(err), code: err?.code || '' }
           });
         });
+      return;
+    }
+
+    case 'SET_CHAOS_STORAGE_ESTIMATE': {
+      // Local chaos harness only: inject a fake navigator.storage.estimate() result.
+      const estimate = msg.estimate;
+      if (estimate && typeof estimate === 'object') {
+        durableStore.setStorageManager({
+          estimate: async () => ({
+            usage: Number(estimate.usage) || 0,
+            quota: Number(estimate.quota) || 0
+          })
+        });
+      } else {
+        durableStore.setStorageManager(undefined);
+      }
+      self.postMessage({ event: 'RPC_RESULT', reqId: msg.reqId || null, result: { ok: true } });
       return;
     }
 

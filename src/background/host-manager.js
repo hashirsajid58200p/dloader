@@ -177,17 +177,25 @@ export async function ensureEngineHost(opts = {}) {
 /**
  * Send a command message to the dedicated engine host (ensuring host is alive first for start actions).
  * @param {Record<string, any>} payload
- * @param {{ ensureAlive?: boolean, onRespawn?: () => Promise<void> | void }} [opts]
+ * @param {{ ensureAlive?: boolean, onRespawn?: () => Promise<void> | void, timeoutMs?: number }} [opts]
  * @returns {Promise<any>}
  */
 export async function sendToEngineHost(payload, opts = {}) {
   if (opts.ensureAlive) {
-    await ensureEngineHost({ onRespawn: opts.onRespawn });
+    const alive = await ensureEngineHost({ onRespawn: opts.onRespawn });
+    if (!alive) {
+      throw new Error('Engine host failed to become ready');
+    }
   }
-  return chrome.runtime.sendMessage({
+  const timeoutMs = opts.timeoutMs ?? 15000;
+  const messagePromise = chrome.runtime.sendMessage({
     target: 'engine_host',
     ...payload
   });
+  const timeoutPromise = new Promise((_, reject) => {
+    setTimeout(() => reject(new Error(`Engine host message timeout (${payload?.action || 'unknown'})`)), timeoutMs);
+  });
+  return Promise.race([messagePromise, timeoutPromise]);
 }
 
 /**

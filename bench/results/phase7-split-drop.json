@@ -1,0 +1,93 @@
+{
+  "generatedAt": "2026-12-09T06:51:52.622Z",
+  "version": "0.1.0",
+  "matrix": "custom",
+  "seed": 20261209,
+  "browsers": [
+    "chromium",
+    "firefox"
+  ],
+  "downloadType": "split",
+  "sizeBytes": 3145728,
+  "largeSizeMb": 64,
+  "totals": {
+    "runs": 2,
+    "passed": 2,
+    "failed": 0,
+    "passRatePct": 100,
+    "shaMatches": 2
+  },
+  "stats": {
+    "avgOverheadRatio": 1.333,
+    "maxOverheadRatio": 1.333,
+    "avgResumeTimeMs": 8,
+    "maxResumeTimeMs": 12,
+    "silentCorruption": 0,
+    "unexpectedZeroRestarts": 0,
+    "completedRuns": 2
+  },
+  "byFaultClass": {
+    "network": {
+      "runs": 2,
+      "passed": 2,
+      "passRatePct": 100
+    }
+  },
+  "baselineComparison": {
+    "baselinePassRatePct": 42.5,
+    "baselinePassed": 17,
+    "baselineRuns": 40,
+    "phasePassRatePct": 100,
+    "phasePassed": 2,
+    "phaseRuns": 2,
+    "deltaPassRatePct": 57.5
+  },
+  "results": [
+    {
+      "runIndex": 1,
+      "browser": "chromium",
+      "fault": "drop",
+      "faultClass": "network",
+      "downloadType": "split",
+      "fileSizeBytes": 2359296,
+      "passed": true,
+      "sha256Match": true,
+      "expectedSha256": "d72348dc854369905193d5fd2b9ccd2a4bc1e252040cd4b7a8db018161b25fbe",
+      "actualSha256": "d72348dc854369905193d5fd2b9ccd2a4bc1e252040cd4b7a8db018161b25fbe",
+      "actualFileSize": 2359296,
+      "bytesSentAtFault": 963380,
+      "totalBytesDownloaded": 3145730,
+      "overheadRatio": 1.333,
+      "resumeTimeMs": 4,
+      "finalState": "completed",
+      "errorCode": "",
+      "errorReason": "Remux unavailable (Input has an unsupported or unrecognizable format.); saved video track cleanly without losing data.",
+      "resumable": true,
+      "durationMs": 2998,
+      "notes": "split:expect_video_track_fallback"
+    },
+    {
+      "runIndex": 1,
+      "browser": "firefox",
+      "fault": "drop",
+      "faultClass": "network",
+      "downloadType": "split",
+      "fileSizeBytes": 2359296,
+      "passed": true,
+      "sha256Match": true,
+      "expectedSha256": "d72348dc854369905193d5fd2b9ccd2a4bc1e252040cd4b7a8db018161b25fbe",
+      "actualSha256": "d72348dc854369905193d5fd2b9ccd2a4bc1e252040cd4b7a8db018161b25fbe",
+      "actualFileSize": 2359296,
+      "bytesSentAtFault": 963380,
+      "totalBytesDownloaded": 3145730,
+      "overheadRatio": 1.333,
+      "resumeTimeMs": 12,
+      "finalState": "completed",
+      "errorCode": "",
+      "errorReason": "Remux unavailable (Input has an unsupported or unrecognizable format.); saved video track cleanly without losing data.",
+      "resumable": true,
+      "durationMs": 4727,
+      "notes": "split:expect_video_track_fallback"
+    }
+  ]
+}

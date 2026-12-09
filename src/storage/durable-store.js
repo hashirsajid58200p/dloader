@@ -98,6 +98,14 @@ export class DurableJobStore {
   }
 
   /**
+   * Replace the StorageManager used for pre-flight quota checks (chaos / unit tests only).
+   * @param {import('./quota.js').StorageManagerLike | null | undefined} storageMgr
+   */
+  setStorageManager(storageMgr) {
+    this._storageMgr = storageMgr;
+  }
+
+  /**
    * Request persistent storage once on startup/first write and open IndexedDB.
    * @returns {Promise<{ supported: boolean, persisted: boolean }>}
    */

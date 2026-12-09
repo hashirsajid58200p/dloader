@@ -303,6 +303,18 @@ export function initEngineHostBridge({ hostKind }) {
         return true;
       }
 
+      case 'CHAOS_SET_STORAGE_ESTIMATE': {
+        if (!worker || !workerAlive) spawnWorker();
+        const reqId = createId('rpc');
+        rpcWaiters.set(reqId, (result) => sendResponse(result));
+        worker?.postMessage({
+          cmd: 'SET_CHAOS_STORAGE_ESTIMATE',
+          reqId,
+          estimate: msg.estimate ?? null
+        });
+        return true;
+      }
+
       case 'REVOKE_BLOB_URL':
         revokeBlob(msg.jobId);
         sendResponse({ ok: true });
