@@ -295,6 +295,10 @@ self.onmessage = (event) => {
         .then((kind) => {
           if (kind === 'segments') {
             return segmentEngine.resumeJob(jobId, makeDurableCallbacks(), {
+              newUrl: msg.newUrl || undefined,
+              newAudioUrl: msg.newAudioUrl || undefined,
+              headers: msg.headers || undefined,
+              refreshPlan: Boolean(msg.refreshPlan || msg.newUrl),
               connections: msg.threads ? Number(msg.threads) : undefined,
               speedLimitBps: msg.speedLimitBps !== undefined ? Number(msg.speedLimitBps) : undefined,
               workerUrl: msg.mediabunnyWorkerUrl || ''
@@ -302,11 +306,29 @@ self.onmessage = (event) => {
           }
           return rangeEngine.resumeJob(jobId, makeDurableCallbacks(), {
             newUrl: msg.newUrl || undefined,
+            headers: msg.headers || undefined,
             connections: msg.threads ? Number(msg.threads) : undefined,
             speedLimitBps: msg.speedLimitBps !== undefined ? Number(msg.speedLimitBps) : undefined
           });
         })
         .catch(() => {});
+      return;
+    }
+
+    case 'VERIFY_TAIL_JOB': {
+      const jobId = String(msg.jobId || '');
+      durableStore
+        .verifyTail(jobId, { tailCount: Number(msg.tailCount) || 4 })
+        .then((result) => {
+          self.postMessage({ event: 'RPC_RESULT', reqId: msg.reqId, result: { ok: true, ...result } });
+        })
+        .catch((err) => {
+          self.postMessage({
+            event: 'RPC_RESULT',
+            reqId: msg.reqId,
+            result: { ok: false, error: err?.message || String(err), code: err?.code || '' }
+          });
+        });
       return;
     }
 

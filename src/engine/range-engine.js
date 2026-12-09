@@ -10,7 +10,9 @@
 // - Verifies total size, streaming full-file CRC32, and optional server digests before handoff.
 // - Never deletes OPFS staging until the browser confirms the final file on disk.
 
+import { CLOCK_GAP_MS } from '../shared/constants.js';
 import { DloaderError, ERROR_CODES } from '../shared/errors.js';
+import { encodeChunkMap } from '../shared/speed-samples.js';
 import { createSha256, createMd5, parseServerDigestHeader } from '../storage/digests.js';
 import { createCrc32 } from '../storage/crc32.js';
 import { buildRangeChunkTable, DurableJobStore } from '../storage/durable-store.js';
@@ -175,7 +177,8 @@ export class RangeDownloadEngine {
      *   speedMeter: SpeedMeter,
      *   inFlightBytes: Map<number, number>,
      *   restartReason: string,
-     *   validatorRestarts: number
+     *   validatorRestarts: number,
+     *   lastActivityAt: number
      * }>}
      */
     this._runs = new Map();
@@ -275,6 +278,9 @@ export class RangeDownloadEngine {
       resumable: rec.resumable,
       segmentsDone: doneChunks,
       segmentsTotal: rec.chunks.length,
+      chunkMap: encodeChunkMap(rec.chunks),
+      connections: rec.connections || 0,
+      speedLimitBps: rec.speedLimitBps || 0,
       errorCode: rec.errorCode || '',
       error: rec.errorMessage || '',
       restartReason: run?.restartReason || ''
@@ -863,7 +869,8 @@ export class RangeDownloadEngine {
       speedMeter: new SpeedMeter(3000),
       inFlightBytes: new Map(),
       restartReason: '',
-      validatorRestarts: 0
+      validatorRestarts: 0,
+      lastActivityAt: Date.now()
     };
     this._runs.set(spec.jobId, runState);
 
@@ -972,7 +979,7 @@ export class RangeDownloadEngine {
    * Runs `verifyTail(jobId)` first to validate chunks near any crash/pause boundary.
    * @param {string} jobId
    * @param {RangeEngineCallbacks} callbacks
-   * @param {{ newUrl?: string, connections?: number, speedLimitBps?: number }} [opts]
+   * @param {{ newUrl?: string, headers?: Record<string, string>, connections?: number, speedLimitBps?: number }} [opts]
    */
   async resumeJob(jobId, callbacks, opts = {}) {
     if (this._runs.has(jobId)) return;
@@ -996,9 +1003,10 @@ export class RangeDownloadEngine {
     // Verify tail chunks near crash/pause boundary before fetching missing chunks
     await this.store.verifyTail(jobId, { tailCount: 4 });
 
-    if (opts.newUrl || opts.connections || opts.speedLimitBps !== undefined) {
+    if (opts.newUrl || opts.headers || opts.connections || opts.speedLimitBps !== undefined) {
       await this.store.journal.mutateJob(jobId, (cur) => {
         if (opts.newUrl) cur.source.url = opts.newUrl;
+        if (opts.headers) cur.source.headers = { ...(cur.source.headers || {}), ...opts.headers };
         if (opts.connections) cur.connections = Math.max(1, Math.min(16, opts.connections));
         if (opts.speedLimitBps !== undefined) cur.speedLimitBps = Math.max(0, opts.speedLimitBps);
         return cur;
@@ -1014,7 +1022,8 @@ export class RangeDownloadEngine {
       speedMeter: new SpeedMeter(3000),
       inFlightBytes: new Map(),
       restartReason: '',
-      validatorRestarts: 0
+      validatorRestarts: 0,
+      lastActivityAt: Date.now()
     };
     this._runs.set(jobId, runState);
 
@@ -1046,6 +1055,20 @@ export class RangeDownloadEngine {
     while (!run.paused && !run.canceled) {
       let rec = (await this.store.loadOrRecoverJob(jobId)).record;
       if (!rec) throw new DloaderError(ERROR_CODES.STORAGE_CORRUPT, 'Journal disappeared mid-download');
+
+      // Sleep/wake: if wall clock jumped far past last activity, re-probe instead of trusting sockets
+      if (run.lastActivityAt && Date.now() - run.lastActivityAt > CLOCK_GAP_MS) {
+        try {
+          await this.probeUrl(rec.source.url, run.controller.signal);
+        } catch (err) {
+          if (isNetworkFailure(err)) {
+            await this._waitForNetworkRecovery(jobId, rec.source.url, run.controller.signal, callbacks);
+          } else {
+            throw err;
+          }
+        }
+      }
+      run.lastActivityAt = Date.now();
 
       // Normalize any non-done chunks left in `downloading` or `failed` back to `pending`
       const needsReset = rec.chunks.some((c) => c.state === 'downloading' || c.state === 'failed');

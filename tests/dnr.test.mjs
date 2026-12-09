@@ -86,4 +86,25 @@ describe('DNR session rule manager (SW-restart safe)', () => {
     await clearAllSessionRules();
     assert.equal(env.liveRules.size, 0);
   });
+
+  it('re-registers header rules after a simulated browser restart cleared session rules', async () => {
+    const urls = ['https://cdn.example.com/video.mp4'];
+    const headers = { referer: 'https://example.com/watch', origin: 'https://example.com' };
+    const first = await registerHeaderRules('job_resume', urls, headers);
+    assert.equal(first.length, 1);
+    assert.equal(env.liveRules.size, 1);
+
+    // Browser restart: session rules vanish but we clear ownership map the same way bootstrap does
+    await clearAllSessionRules();
+    assert.equal(env.liveRules.size, 0);
+
+    // Phase 5 resume path: clear then register again for the same job id
+    await clearHeaderRules('job_resume');
+    const second = await registerHeaderRules('job_resume', urls, headers);
+    assert.equal(second.length, 1);
+    assert.equal(env.liveRules.size, 1);
+    const rule = env.liveRules.get(second[0]);
+    assert.ok(rule);
+    assert.deepEqual(rule.condition.requestDomains, ['cdn.example.com']);
+  });
 });

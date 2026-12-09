@@ -12,7 +12,9 @@
 //    with automatic `.ts` / video-track fallback if MediaBunny remux fails for an unusual codec.
 // 5. OPFS staged files are deleted ONLY after `confirmHandoffComplete()` confirms final disk output.
 
+import { CLOCK_GAP_MS } from '../shared/constants.js';
 import { DloaderError, ERROR_CODES } from '../shared/errors.js';
+import { encodeChunkMap } from '../shared/speed-samples.js';
 import { DurableJobStore } from '../storage/durable-store.js';
 import { ASSEMBLED_OUTPUT_FILENAME, segmentFilename } from '../storage/opfs.js';
 import { assembleSegmentJob } from './assembler.js';
@@ -254,7 +256,8 @@ export class SegmentDownloadEngine {
      *   speedMeter: SpeedMeter,
      *   inFlightBytes: Map<number, number>,
      *   keyCryptoCache: Map<string, CryptoKey>,
-     *   workerUrl: string
+     *   workerUrl: string,
+     *   lastActivityAt: number
      * }>}
      */
     this._runs = new Map();
@@ -360,6 +363,9 @@ export class SegmentDownloadEngine {
       resumable: rec.resumable,
       segmentsDone: doneSegs,
       segmentsTotal: totalSegs,
+      chunkMap: encodeChunkMap(rec.chunks),
+      connections: rec.connections || 0,
+      speedLimitBps: rec.speedLimitBps || 0,
       errorCode: rec.errorCode || '',
       error: rec.errorMessage || ''
     });
@@ -1048,7 +1054,8 @@ export class SegmentDownloadEngine {
       speedMeter: new SpeedMeter(3000),
       inFlightBytes: new Map(),
       keyCryptoCache: new Map(),
-      workerUrl: spec.mediabunnyWorkerUrl || ''
+      workerUrl: spec.mediabunnyWorkerUrl || '',
+      lastActivityAt: Date.now()
     };
     this._runs.set(spec.jobId, runState);
 
@@ -1114,7 +1121,15 @@ export class SegmentDownloadEngine {
    * Resume an existing durable segment job from OPFS + IndexedDB without re-downloading finished segments.
    * @param {string} jobId
    * @param {SegmentEngineCallbacks} callbacks
-   * @param {{ connections?: number, speedLimitBps?: number, workerUrl?: string }} [opts]
+   * @param {{
+   *   newUrl?: string,
+   *   newAudioUrl?: string,
+   *   headers?: Record<string, string>,
+   *   connections?: number,
+   *   speedLimitBps?: number,
+   *   workerUrl?: string,
+   *   refreshPlan?: boolean
+   * }} [opts]
    */
   async resumeJob(jobId, callbacks, opts = {}) {
     if (this._runs.has(jobId)) return;
@@ -1138,8 +1153,16 @@ export class SegmentDownloadEngine {
     // Verify tail segments near crash/pause boundary before fetching remaining segments
     await this.store.verifyTail(jobId, { tailCount: 4 });
 
-    if (opts.connections || opts.speedLimitBps !== undefined) {
+    if (opts.newUrl || opts.newAudioUrl || opts.headers || opts.connections || opts.speedLimitBps !== undefined) {
       await this.store.journal.mutateJob(jobId, (cur) => {
+        if (opts.newUrl) {
+          cur.source.url = opts.newUrl;
+          if (cur.source.format) cur.source.format.url = opts.newUrl;
+        }
+        if (opts.newAudioUrl) {
+          if (cur.source.format) cur.source.format.audioUrl = opts.newAudioUrl;
+        }
+        if (opts.headers) cur.source.headers = { ...(cur.source.headers || {}), ...opts.headers };
         if (opts.connections) cur.connections = Math.max(1, Math.min(MAX_SEGMENT_CONNECTIONS, opts.connections));
         if (opts.speedLimitBps !== undefined) cur.speedLimitBps = Math.max(0, opts.speedLimitBps);
         return cur;
@@ -1156,11 +1179,16 @@ export class SegmentDownloadEngine {
       speedMeter: new SpeedMeter(3000),
       inFlightBytes: new Map(),
       keyCryptoCache: new Map(),
-      workerUrl: opts.workerUrl || ''
+      workerUrl: opts.workerUrl || '',
+      lastActivityAt: Date.now()
     };
     this._runs.set(jobId, runState);
 
     try {
+      // After URL refresh, rebuild playlist/segment URLs for pending segments only
+      if (opts.refreshPlan || opts.newUrl) {
+        await this._refreshPendingSegmentUrls(jobId, runState.controller.signal);
+      }
       await this._executeFromJournal(jobId, callbacks);
       if (runState.paused && !runState.canceled && !runState.stopLiveCapture) {
         const pausedRec = await this._transitionState(jobId, JOB_STATES.PAUSED);
@@ -1178,6 +1206,62 @@ export class SegmentDownloadEngine {
    * @param {string} jobId
    * @param {SegmentEngineCallbacks} callbacks
    */
+  /**
+   * After a URL refresh: re-parse the manifest/split sources and update URLs for non-done segments
+   * so finished OPFS segments are kept and only missing ones use the fresh links.
+   * @param {string} jobId
+   * @param {AbortSignal} signal
+   */
+  async _refreshPendingSegmentUrls(jobId, signal) {
+    const loaded = await this.store.loadOrRecoverJob(jobId);
+    const rec = loaded.record;
+    if (!rec) return;
+
+    const protocol = /** @type {'hls' | 'dash' | 'split'} */ (rec.protocol || 'hls');
+    const spec = {
+      jobId,
+      url: rec.source.url,
+      audioUrl: rec.source.format?.audioUrl || undefined,
+      protocol,
+      filename: rec.filename,
+      title: rec.title,
+      host: rec.host,
+      ext: rec.ext,
+      headers: rec.source.headers || {},
+      format: rec.source.format || {},
+      pageUrl: rec.source.pageUrl || '',
+      connections: rec.connections,
+      speedLimitBps: rec.speedLimitBps
+    };
+
+    const { plan: freshPlan } = await this._buildSegmentPlan(spec, signal);
+
+    await this.store.journal.mutateJob(jobId, (cur) => {
+      const oldPlan = /** @type {SegmentPlan | undefined} */ (cur.source?.params?.segmentPlan);
+      if (!oldPlan || !Array.isArray(oldPlan.segments)) {
+        cur.source.params = cur.source.params || {};
+        cur.source.params.segmentPlan = freshPlan;
+        return cur;
+      }
+
+      const n = Math.min(oldPlan.segments.length, freshPlan.segments.length, cur.chunks.length);
+      for (let i = 0; i < n; i++) {
+        const chunk = cur.chunks[i];
+        if (!chunk || chunk.state === 'done') continue;
+        const neu = freshPlan.segments[i];
+        if (!neu) continue;
+        oldPlan.segments[i].url = neu.url;
+        oldPlan.segments[i].byteRange = neu.byteRange;
+        oldPlan.segments[i].key = neu.key;
+      }
+      // Clear AES key cache: key URIs may have rotated with the new playlist
+      cur.source.params.keyCache = {};
+      cur.errorCode = '';
+      cur.errorMessage = '';
+      return cur;
+    });
+  }
+
   async _executeFromJournal(jobId, callbacks) {
     const run = this._runs.get(jobId);
     if (!run) return;
@@ -1187,6 +1271,31 @@ export class SegmentDownloadEngine {
     while (!run.canceled && (!run.paused || run.stopLiveCapture)) {
       let rec = (await this.store.loadOrRecoverJob(jobId)).record;
       if (!rec) throw new DloaderError(ERROR_CODES.STORAGE_CORRUPT, 'Segment journal disappeared');
+
+      if (run.lastActivityAt && Date.now() - run.lastActivityAt > CLOCK_GAP_MS) {
+        // Sleep/wake gap: re-validate by probing the first pending segment host
+        const plan = /** @type {SegmentPlan | undefined} */ (rec.source?.params?.segmentPlan);
+        const pending = plan?.segments?.find((_, i) => rec.chunks[i]?.state !== 'done');
+        const probeUrl = pending?.url || rec.source.url;
+        try {
+          const resp = await this._fetch(probeUrl, {
+            method: 'HEAD',
+            credentials: 'include',
+            signal: run.controller.signal
+          });
+          if (resp.status === 403 || resp.status === 410) {
+            throw new DloaderError(ERROR_CODES.URL_EXPIRED, `URL expired after sleep/wake (HTTP ${resp.status})`);
+          }
+        } catch (err) {
+          if (err instanceof DloaderError && err.code === ERROR_CODES.URL_EXPIRED) throw err;
+          if (isNetworkFailure(err)) {
+            await this._waitForNetworkRecovery(jobId, probeUrl, run.controller.signal, callbacks);
+          } else {
+            throw err;
+          }
+        }
+      }
+      run.lastActivityAt = Date.now();
 
       /** @type {SegmentPlan | undefined} */
       const plan = rec.source?.params?.segmentPlan;

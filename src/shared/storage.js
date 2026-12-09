@@ -31,18 +31,27 @@ import { DEFAULT_SETTINGS, createId } from './schema.js';
  * @property {number} totalBytes
  * @property {number} segmentsDone
  * @property {number} segmentsTotal
+ * @property {string} [chunkMap]
+ * @property {number} [connections]
+ * @property {number} [speedLimitBps]
+ * @property {Array<{ t: number, bps: number }>} [speedHistory]
  * @property {number | null} downloadId
  * @property {string} filePath
  * @property {string} error
  * @property {string} [errorCode]
  * @property {boolean} [recovered]
+ * @property {boolean} [restartRequired]
+ * @property {boolean} [incognito]
  * @property {Record<string, string>} [headers]
  * @property {any} [format]
  * @property {any} [media]
+ * @property {import('./source-descriptor.js').SourceDescriptor} [sourceDescriptor]
+ * @property {{ contentLength?: number | null, etag?: string, lastModified?: string }} [validators]
  * @property {number} createdAt
  * @property {number} [updatedAt]
  * @property {number} [lastSampleBytes]
  * @property {number} [lastSampleAt]
+ * @property {number} [lastActivityAt]
  */
 
 /**

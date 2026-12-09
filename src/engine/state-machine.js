@@ -23,9 +23,9 @@ export const JOB_STATES = Object.freeze({
 export const ALLOWED_TRANSITIONS = Object.freeze({
   queued: ['downloading', 'paused', 'waiting_network', 'needs_refresh', 'failed'],
   downloading: ['paused', 'waiting_network', 'needs_refresh', 'verifying', 'failed', 'queued'],
-  paused: ['queued', 'downloading', 'verifying', 'failed'],
+  paused: ['queued', 'downloading', 'verifying', 'needs_refresh', 'failed'],
   waiting_network: ['downloading', 'paused', 'needs_refresh', 'failed'],
-  needs_refresh: ['downloading', 'paused', 'waiting_network', 'failed'],
+  needs_refresh: ['downloading', 'paused', 'waiting_network', 'failed', 'queued'],
   verifying: ['downloading', 'assembling', 'handoff', 'paused', 'failed'],
   assembling: ['handoff', 'paused', 'failed', 'verifying', 'downloading'],
   handoff: ['done', 'failed', 'paused', 'verifying', 'downloading'],
@@ -82,7 +82,7 @@ export function stateToLegacyStatus(state) {
     case 'handoff':
       return 'muxing';
     case 'needs_refresh':
-      return 'error';
+      return 'needs_refresh';
     default:
       return state;
   }

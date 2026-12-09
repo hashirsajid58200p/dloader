@@ -5,8 +5,11 @@ export const DEFAULT_SETTINGS = {
   inlineButton: true,
   skipAdVideos: true,
   companion_enabled: false,
+  /** When true, recovered downloads auto-resume after startup; default is paused + Resume all. */
+  auto_resume_recovered: false,
   proxyUrl: '',
   threads: 4,
+  speedLimitBps: 0,
   minSizeBytes: 512 * 1024 // 512 KB default to skip tiny ads & previews
 };
 

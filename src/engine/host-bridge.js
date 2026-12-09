@@ -230,12 +230,28 @@ export function initEngineHostBridge({ hostKind }) {
           cmd: 'RESUME_JOB',
           jobId: msg.jobId,
           newUrl: msg.newUrl,
+          newAudioUrl: msg.newAudioUrl,
+          headers: msg.headers,
+          refreshPlan: msg.refreshPlan,
           threads: msg.threads,
           speedLimitBps: msg.speedLimitBps,
           mediabunnyWorkerUrl
         });
         sendResponse({ ok: true });
         return true;
+
+      case 'VERIFY_TAIL_JOB': {
+        if (!worker || !workerAlive) spawnWorker();
+        const reqId = createId('rpc');
+        rpcWaiters.set(reqId, (result) => sendResponse(result));
+        worker?.postMessage({
+          cmd: 'VERIFY_TAIL_JOB',
+          reqId,
+          jobId: msg.jobId,
+          tailCount: msg.tailCount || 4
+        });
+        return true;
+      }
 
       case 'CONFIRM_HANDOFF_COMPLETE':
         worker?.postMessage({

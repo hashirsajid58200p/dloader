@@ -1,0 +1,40 @@
+{
+  "generatedAt": "2026-12-09T05:25:04.593Z",
+  "version": "0.1.0",
+  "browsers": [
+    "chromium"
+  ],
+  "downloadType": "direct",
+  "sizeBytes": 6291456,
+  "totals": {
+    "runs": 1,
+    "passed": 0,
+    "failed": 1,
+    "passRatePct": 0,
+    "shaMatches": 0
+  },
+  "results": [
+    {
+      "runIndex": 1,
+      "browser": "chromium",
+      "fault": "expire",
+      "downloadType": "direct",
+      "fileSizeBytes": 6291456,
+      "passed": false,
+      "sha256Match": false,
+      "expectedSha256": "35e61937fce89001ffab1deeccb2643498bdc94b905014ee1c334e87f07d4c6d",
+      "actualSha256": "",
+      "actualFileSize": 0,
+      "bytesSentAtFault": 0,
+      "totalBytesDownloaded": 0,
+      "overheadRatio": 0,
+      "resumeTimeMs": null,
+      "finalState": "harness_error",
+      "errorCode": "",
+      "errorReason": "browserType.launchPersistentContext: Executable doesn't exist at /home/hashirsajid58200p/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome\n╔════════════════════════════════════════════════════════════╗\n║ Looks like Playwright was just installed or updated.       ║\n║ Please run the following command to download new browsers: ║\n║                                                            ║\n║     npx playwright install                                 ║\n║                                                            ║\n║ <3 Playwright Team                                         ║\n╚════════════════════════════════════════════════════════════╝",
+      "resumable": null,
+      "durationMs": 20,
+      "notes": ""
+    }
+  ]
+}

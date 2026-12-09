@@ -119,9 +119,20 @@ Run this checklist on your actual workstation (no VM required):
 
 ---
 
-## 4. Results Table Template
+## 4. Close Handling, Recovery Banner & Incognito (Phase 5)
 
-Copy this table into your phase report (or `bench/results/power-loss-results.md`) as you execute the runs:
+These are complementary checks (not power-loss), but they share the same recovery path:
+
+1. **Browser close mid-download:** Start a download, close the browser (or kill it). Reopen → recovery banner should show “Recovered N downloads”. Default is **paused**; click **Resume all** (or per-job Resume). Confirm progress does not reset to 0%.
+2. **URL expiry between sessions:** Use a signed/expiring URL (testserver `mode=expire`). Let it hit `needs_refresh`, then Refresh / Resume. Confirm remaining chunks continue when validators match.
+3. **Incognito:** Open an incognito window, start a download. Confirm the Incognito warning appears. Closing that window loses resumability (ephemeral storage) — that is expected and must stay honest.
+4. **Manager tab:** With an active download, attempt to close the manager tab → browser may show a leave confirmation (`beforeunload`). Closing the whole browser cannot be blocked by an extension.
+
+---
+
+## 5. Results Table Template
+
+Copy this table into your phase report (or `bench/results/power-loss-results.md`) as you execute the runs (section 2 / 3):
 
 | Run # | Guest OS | Filesystem | Browser | Download Type | Cut Point (%) | Recovered (%) | Final State | SHA-256 Match | Total Sent / File Size (Overhead) | Notes |
 | :---: | :--- | :--- | :--- | :--- | :---: | :---: | :--- | :---: | :---: | :--- |

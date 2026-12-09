@@ -22,8 +22,13 @@ export const STORAGE_KEYS = Object.freeze({
   TAB_META_PREFIX: 'tab_meta_',
   TAB_EXTRACTED_PREFIX: 'tab_extracted_',
   SPLIT_YT_PREFIX: 'split_yt_',
-  SPLIT_META_PREFIX: 'split_meta_'
+  SPLIT_META_PREFIX: 'split_meta_',
+  RECOVERY_BANNER: 'dloader_recovery_banner',
+  GLOBAL_SPEED_HISTORY: 'dloader_global_speed_history'
 });
+
+/** Sleep/wake / long-gap threshold before re-validating connections (ms). */
+export const CLOCK_GAP_MS = 90_000;
 
 export const HOST_URLS = Object.freeze({
   OFFSCREEN: 'offscreen.html',

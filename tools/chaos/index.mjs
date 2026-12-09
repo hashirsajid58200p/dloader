@@ -686,6 +686,14 @@ async function runSingleChaos({ playwright, browserName, fault, downloadType, si
           triedResumeClick = true;
           await session.sendRuntimeMessage({ action: 'RESUME_JOB', jobId: job.id }).catch(() => {});
         }
+        if (
+          (job.status === 'needs_refresh' || job.state === 'needs_refresh' || job.errorCode === 'url_expired') &&
+          !triedResumeClick &&
+          fault === 'expire'
+        ) {
+          triedResumeClick = true;
+          await session.sendRuntimeMessage({ action: 'REFRESH_JOB', jobId: job.id }).catch(() => {});
+        }
         if (job.status === 'completed') {
           result.finalState = 'completed';
           break;
@@ -695,7 +703,7 @@ async function runSingleChaos({ playwright, browserName, fault, downloadType, si
           result.errorReason = job.error || 'Unknown error';
           break;
         }
-        if (job.status === 'error' && !['sigkill', 'close', 'offline', 'proxy-kill'].includes(fault)) {
+        if (job.status === 'error' && !['sigkill', 'close', 'offline', 'proxy-kill', 'expire'].includes(fault)) {
           result.finalState = 'error';
           result.errorReason = job.error || 'Unknown error';
           break;
