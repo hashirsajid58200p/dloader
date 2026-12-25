@@ -1,0 +1,81 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+---
+
+<BaseLayout
+  title="Privacy Policy — Dloader"
+  description="Dloader runs 100% locally inside your browser with zero telemetry, zero remote servers, and cookie-free source descriptors."
+  path="/privacy"
+>
+  <section class="subpage-hero">
+    <div class="container">
+      <h1>100% Local Privacy</h1>
+      <p>
+        Dloader has zero analytics, zero telemetry beacons, zero accounts, and zero remote backend
+        servers. Every byte stays strictly inside your browser profile.
+      </p>
+    </div>
+  </section>
+
+  <section class="container">
+    <div class="doc-grid">
+      <div class="doc-card">
+        <h2>What Dloader Stores Locally</h2>
+        <ul>
+          <li><strong>Settings &amp; job metadata:</strong> Stored locally in <code class="mono">chrome.storage.local</code> and <code class="mono">chrome.storage.session</code>.</li>
+          <li><strong>Chunk staging &amp; crash journals:</strong> Unfinished chunks are staged in the browser’s Origin Private File System (OPFS) and journaled in local IndexedDB until verified handoff into your Downloads folder.</li>
+          <li><strong>Cookie-free source descriptors:</strong> Saved URL refresh descriptors explicitly strip <code class="mono">Cookie</code> and <code class="mono">Authorization</code> headers before persistence.</li>
+        </ul>
+      </div>
+
+      <div class="doc-card">
+        <h2>Permissions Explained</h2>
+        <div style="overflow-x:auto;">
+          <table class="perm-table">
+            <thead>
+              <tr>
+                <th>Permission</th>
+                <th>Purpose</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>storage</code> &amp; <code>unlimitedStorage</code></td>
+                <td>Persist local settings, IndexedDB crash journals, and multi-gigabyte OPFS temporary staging files.</td>
+              </tr>
+              <tr>
+                <td><code>tabs</code> &amp; <code>scripting</code></td>
+                <td>Inspect the active tab when you open Dloader, run page media-detection hooks, and open the Download Manager tab.</td>
+              </tr>
+              <tr>
+                <td><code>downloads</code></td>
+                <td>Hand off verified files from OPFS into your browser’s default Downloads folder and detect missing completed files.</td>
+              </tr>
+              <tr>
+                <td><code>webRequest</code> &amp; <code>declarativeNetRequest</code></td>
+                <td>Detect HLS/DASH manifests and attach temporary session-only <code>Referer</code>/<code>Origin</code> rules for media CDN hosts during active downloads.</td>
+              </tr>
+              <tr>
+                <td><code>offscreen</code> (Chromium)</td>
+                <td>Host the dedicated OPFS + IndexedDB download worker in Manifest V3.</td>
+              </tr>
+              <tr>
+                <td><code>notifications</code> &amp; <code>nativeMessaging</code></td>
+                <td>Optional completion/refresh alerts and opt-in local companion bridge (disabled by default).</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="doc-card">
+        <h2>DRM &amp; Honest Limits</h2>
+        <p>
+          Dloader explicitly detects and refuses DRM-protected streams (Widevine, PlayReady,
+          FairPlay, SAMPLE-AES, and CENC). Incognito/Private windows use ephemeral browser storage
+          and are clearly flagged as non-resumable in the UI.
+        </p>
+      </div>
+    </div>
+  </section>
+</BaseLayout>

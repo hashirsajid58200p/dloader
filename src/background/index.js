@@ -56,7 +56,7 @@ import {
   upsertTabMedia
 } from './sniffer.js';
 import { refreshJobUrl } from './url-refresh.js';
-import { extractYoutubeVideoId, fetchFullYoutubeMedia } from './youtube.js';
+import { buildYoutubeMediaFromResponses, extractYoutubeVideoId, fetchFullYoutubeMedia } from './youtube.js';
 import {
   attachNativeJobCallbacks,
   cancelNativeDownload,
@@ -72,6 +72,8 @@ import {
 let directPollTimer = null;
 /** @type {Set<string>} */
 const refreshInFlight = new Set();
+/** @type {Set<string>} */
+const startingJobIds = new Set();
 /** @type {Map<string, { lastPersistAt: number, sumBps: number, count: number }>} */
 const speedPersistAcc = new Map();
 
@@ -107,12 +109,13 @@ async function runRecoveryPass(reason = 'startup') {
       try {
         return await sendToEngineHost(
           { action: 'VERIFY_TAIL_JOB', jobId, tailCount: 4 },
-          { ensureAlive: true }
+          { ensureAlive: reason !== 'host_respawn' }
         );
       } catch {
         return null;
       }
     },
+    excludeJobIds: startingJobIds,
     async lookupDownload(downloadId) {
       const [dl] = await chrome.downloads.search({ id: downloadId });
       if (!dl) return null;
@@ -161,6 +164,15 @@ async function handleBootstrap(reason) {
   const existing = await chrome.storage.local.get(STORAGE_KEYS.SETTINGS);
   if (!existing[STORAGE_KEYS.SETTINGS]) {
     await chrome.storage.local.set({ [STORAGE_KEYS.SETTINGS]: DEFAULT_SETTINGS });
+  } else if ((existing[STORAGE_KEYS.SETTINGS].uiDefaultsVersion || 0) < (DEFAULT_SETTINGS.uiDefaultsVersion || 2)) {
+    await chrome.storage.local.set({
+      [STORAGE_KEYS.SETTINGS]: {
+        ...DEFAULT_SETTINGS,
+        ...existing[STORAGE_KEYS.SETTINGS],
+        inlineButton: false,
+        uiDefaultsVersion: DEFAULT_SETTINGS.uiDefaultsVersion
+      }
+    });
   }
   await clearAllSessionRules();
 
@@ -254,7 +266,7 @@ async function syncGlobalDownloadBadge(queue) {
     const recoveredPaused = queue.filter((j) => j.status === 'paused' && j.recovered);
     if (active.length > 0) {
       const avg = Math.round(active.reduce((sum, j) => sum + (j.progress || 0), 0) / active.length);
-      await chrome.action.setBadgeBackgroundColor({ color: '#F05818' });
+      await chrome.action.setBadgeBackgroundColor({ color: '#0FA3B1' });
       if (chrome.action.setBadgeTextColor) {
         await chrome.action.setBadgeTextColor({ color: '#FFFFFF' });
       }
@@ -268,7 +280,7 @@ async function syncGlobalDownloadBadge(queue) {
     } else if (waiting.length > 0 || recoveredPaused.length > 0) {
       await chrome.action.setBadgeBackgroundColor({ color: '#F0B020' });
       if (chrome.action.setBadgeTextColor) {
-        await chrome.action.setBadgeTextColor({ color: '#141416' });
+        await chrome.action.setBadgeTextColor({ color: '#0B1F3A' });
       }
       await chrome.action.setBadgeText({ text: recoveredPaused.length > 0 && waiting.length === 0 ? '↻' : '…' });
     } else {
@@ -661,6 +673,7 @@ async function runBrowserDownloadJob(jobId, { media, format, filename, settings 
     lastActivityAt: Date.now()
   });
 
+  startingJobIds.add(jobId);
   try {
     await sendToEngineHost(
       {
@@ -694,6 +707,8 @@ async function runBrowserDownloadJob(jobId, { media, format, filename, settings 
       error: err?.message || 'Engine host failed to start'
     });
     return { success: false, error: err?.message };
+  } finally {
+    startingJobIds.delete(jobId);
   }
 }
 
@@ -725,7 +740,13 @@ async function resumeBrowserJob(jobId, opts = {}) {
     try {
       const refreshed = await refreshJobUrl(job, {
         previousValidators: job.validators || null,
-        getTabMedia: async (tabId) => getTabMedia(tabId)
+        getTabMedia: async (tabId) => getTabMedia(tabId),
+        fetchYoutube: async (videoId) => {
+          const preferredTab = job.sourceDescriptor?.params?.tabId ?? null;
+          const viaTab = await extractYoutubeViaTabScript(videoId, preferredTab);
+          if (viaTab?.formats?.length) return viaTab;
+          return await fetchFullYoutubeMedia(videoId);
+        }
       });
       if (!refreshed.ok) {
         await updateJob(jobId, {
@@ -794,6 +815,7 @@ async function resumeBrowserJob(jobId, opts = {}) {
     lastActivityAt: Date.now()
   });
 
+  startingJobIds.add(jobId);
   try {
     await sendToEngineHost(
       {
@@ -803,6 +825,11 @@ async function resumeBrowserJob(jobId, opts = {}) {
         newAudioUrl: newAudioUrl || undefined,
         headers,
         refreshPlan,
+        format,
+        filename: job.filename,
+        title: job.title || job.filename,
+        host: job.host || '',
+        pageUrl: job.media?.sourceUrl || job.sourceDescriptor?.pageUrl || '',
         threads: settings.threads || 4,
         speedLimitBps: settings.speedLimitBps || 0
       },
@@ -819,6 +846,8 @@ async function resumeBrowserJob(jobId, opts = {}) {
       error: err?.message || 'Resume failed'
     });
     return { ok: false, error: err?.message };
+  } finally {
+    startingJobIds.delete(jobId);
   }
 }
 
@@ -972,6 +1001,138 @@ chrome.commands.onCommand.addListener(async (command) => {
   await startDownloadJob({ media: first, format: first.formats[0] });
 });
 
+/**
+ * Query YouTube Innertube directly inside an open youtube.com tab's MAIN world so requests carry
+ * native `Origin: https://www.youtube.com` and `VISITOR_DATA` (avoiding Chrome SW Origin 403s
+ * and working even on YouTube tabs opened before Dloader was loaded/reloaded).
+ * @param {string} videoId
+ * @param {number | null} [preferredTabId]
+ */
+async function extractYoutubeViaTabScript(videoId, preferredTabId = null) {
+  if (!videoId || !chrome.scripting?.executeScript) return null;
+  let targetTabId = null;
+  try {
+    if (preferredTabId != null) {
+      const t = await chrome.tabs.get(preferredTabId).catch(() => null);
+      if (t?.id != null && t.url && t.url.includes('youtube.com')) {
+        targetTabId = t.id;
+      }
+    }
+    if (targetTabId == null) {
+      const ytTabs = await chrome.tabs.query({ url: ['*://*.youtube.com/*'] }).catch(() => []);
+      const exact = ytTabs.find((t) => t.id != null && t.url && t.url.includes(videoId));
+      const any = ytTabs.find((t) => t.id != null);
+      targetTabId = exact?.id ?? any?.id ?? null;
+    }
+  } catch {
+    return null;
+  }
+  if (targetTabId == null) return null;
+
+  try {
+    const execRes = await chrome.scripting.executeScript({
+      target: { tabId: targetTabId },
+      world: 'MAIN',
+      args: [videoId],
+      func: async (vid) => {
+        const vd = (typeof window.ytcfg?.get === 'function' ? window.ytcfg.get('VISITOR_DATA') : '') || '';
+        const playerJsUrl =
+          (typeof window.ytcfg?.get === 'function' ? window.ytcfg.get('PLAYER_JS_URL') : '') ||
+          document.querySelector('script[src*="/base.js"]')?.getAttribute('src') ||
+          '';
+        const clients = [
+          {
+            headers: {
+              'Content-Type': 'application/json',
+              'X-YouTube-Client-Name': '28',
+              'X-YouTube-Client-Version': '1.65.10',
+              ...(vd ? { 'X-Goog-Visitor-Id': vd } : {})
+            },
+            context: {
+              client: {
+                clientName: 'ANDROID_VR',
+                clientVersion: '1.65.10',
+                deviceMake: 'Oculus',
+                deviceModel: 'Quest 3',
+                osName: 'Android',
+                osVersion: '12L',
+                androidSdkVersion: 32,
+                ...(vd ? { visitorData: vd } : {}),
+                hl: 'en',
+                gl: 'US'
+              }
+            }
+          },
+          {
+            headers: {
+              'Content-Type': 'application/json',
+              'X-YouTube-Client-Name': '5',
+              'X-YouTube-Client-Version': '20.10.4',
+              ...(vd ? { 'X-Goog-Visitor-Id': vd } : {})
+            },
+            context: {
+              client: {
+                clientName: 'IOS',
+                clientVersion: '20.10.4',
+                deviceMake: 'Apple',
+                deviceModel: 'iPhone16,2',
+                osName: 'iPhone',
+                osVersion: '18.3.2.22D82',
+                ...(vd ? { visitorData: vd } : {}),
+                hl: 'en',
+                gl: 'US'
+              }
+            }
+          }
+        ];
+
+        const run = async (credMode) => {
+          const list = await Promise.all(
+            clients.map(async (c) => {
+              try {
+                const r = await fetch('/youtubei/v1/player?prettyPrint=false', {
+                  method: 'POST',
+                  credentials: credMode,
+                  headers: c.headers,
+                  body: JSON.stringify({
+                    context: c.context,
+                    videoId: vid,
+                    contentCheckOk: true,
+                    racyCheckOk: true
+                  })
+                });
+                if (!r.ok) return null;
+                const j = await r.json();
+                if (j?.playabilityStatus?.status !== 'OK' || !j?.streamingData) return null;
+                return {
+                  videoDetails: j.videoDetails || null,
+                  streamingData: j.streamingData || null,
+                  captions: j.captions || null
+                };
+              } catch {
+                return null;
+              }
+            })
+          );
+          return list.filter(Boolean);
+        };
+
+        let responses = await run('omit');
+        if (responses.length === 0) responses = await run('include');
+        return { responses, playerJsUrl };
+      }
+    });
+
+    const payload = execRes?.[0]?.result;
+    if (payload?.responses?.length > 0) {
+      return await buildYoutubeMediaFromResponses(videoId, payload.responses, payload.playerJsUrl || '');
+    }
+  } catch {
+    // fall back to SW path
+  }
+  return null;
+}
+
 async function extractYoutubeBestForTab(tabId, url, videoId, pageResponse = null, playerJsUrl = '') {
   const settings = await getSettings();
   if (settings.companion_enabled) {
@@ -985,11 +1146,26 @@ async function extractYoutubeBestForTab(tabId, url, videoId, pageResponse = null
       return nativeMedia;
     }
   }
+  if (!pageResponse) {
+    const viaTab = await extractYoutubeViaTabScript(videoId, tabId);
+    if (viaTab) {
+      await upsertTabMedia(tabId, viaTab);
+      return viaTab;
+    }
+  }
   const fallback = await fetchFullYoutubeMedia(videoId, pageResponse, playerJsUrl);
   if (fallback) {
     await upsertTabMedia(tabId, fallback);
+    return fallback;
   }
-  return fallback;
+  if (pageResponse) {
+    const viaTab = await extractYoutubeViaTabScript(videoId, tabId);
+    if (viaTab) {
+      await upsertTabMedia(tabId, viaTab);
+      return viaTab;
+    }
+  }
+  return null;
 }
 
 async function triggerUniversalNativeExtract(tabId, pageUrl, force = false) {
@@ -1096,8 +1272,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
         let media = await getTabMedia(tabId);
         const ytVid = extractYoutubeVideoId(sender.tab?.url || '');
+        const hasAuthYt = media.some((m) => m.dedupKey === `youtube_${ytVid}` || m.dedupKey?.startsWith('native_'));
         const needsYt = ytVid && (
-          media.length === 0 ||
+          !hasAuthYt ||
           (media[0]?.formats || []).filter((f) => f.hasVideo !== false).length <= 1
         );
         if (needsYt) {
@@ -1120,9 +1297,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         try {
           const tab = tabId != null ? await chrome.tabs.get(tabId) : null;
           const ytVid = extractYoutubeVideoId(tab?.url || '');
+          const hasAuthYt = media.some((m) => m.dedupKey === `youtube_${ytVid}` || m.dedupKey?.startsWith('native_'));
           const needsYt = Boolean(
             ytVid &&
-              (media.length === 0 ||
+              (!hasAuthYt ||
                 (media[0]?.formats || []).filter((f) => f.hasVideo !== false).length <= 1)
           );
           if (needsYt && tabId != null) {

@@ -666,7 +666,7 @@ function renderSettings() {
   const s = state.settings || DEFAULT_SETTINGS;
   applyTheme(s.themeMode);
   els.settingTheme.setAttribute('aria-checked', String(s.themeMode !== 'light'));
-  els.settingInline.setAttribute('aria-checked', String(s.inlineButton !== false));
+  els.settingInline.setAttribute('aria-checked', String(Boolean(s.inlineButton)));
   if (els.settingSkipAds) {
     els.settingSkipAds.setAttribute('aria-checked', String(s.skipAdVideos !== false));
   }
@@ -682,7 +682,7 @@ function renderSettings() {
   }
 
   document.querySelectorAll('.thread-opt').forEach((btn) => {
-    const selected = Number(btn.dataset.threads) === Number(s.threads || 8);
+    const selected = Number(btn.dataset.threads) === Number(s.threads || 4);
     btn.classList.toggle('bg-surface', selected);
     btn.classList.toggle('border', selected);
     btn.classList.toggle('border-line-strong', selected);

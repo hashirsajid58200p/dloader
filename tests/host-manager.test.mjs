@@ -114,4 +114,16 @@ describe('engine host supervisor & heartbeat freshness', () => {
     assert.equal(env.getCounts().offscreenCreates, 2);
     assert.equal(respawnCallbacks, 2);
   });
+
+  it('does not deadlock when onRespawn calls ensureEngineHost re-entrantly', async () => {
+    installMockHostEnv({ respondToPing: false });
+    let nestedOk = false;
+    const ok = await ensureEngineHost({
+      onRespawn: async () => {
+        nestedOk = await ensureEngineHost();
+      }
+    });
+    assert.equal(ok, true);
+    assert.equal(nestedOk, true);
+  });
 });

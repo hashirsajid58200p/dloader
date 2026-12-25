@@ -283,7 +283,18 @@ import {
         if (s.src && s.src.startsWith('http')) candidates.push(s.src);
       });
 
-      const unique = Array.from(new Set(candidates));
+      const unique = Array.from(new Set(candidates)).sort((a, b) => {
+        const rank = (u) => {
+          const l = u.toLowerCase();
+          if (l.includes('.m3u8')) return 0;
+          if (/\.mp4(?:[?#]|$)/.test(l)) return 1;
+          if (/\.webm(?:[?#]|$)/.test(l)) return 2;
+          if (/\.m4v(?:[?#]|$)/.test(l)) return 3;
+          if (/\.(ogg|ogv)(?:[?#]|$)/.test(l)) return 5;
+          return 4;
+        };
+        return rank(a) - rank(b);
+      });
       if (unique.length === 0 && !isDrm) continue;
 
       const h = v.videoHeight || 0;
@@ -291,7 +302,17 @@ import {
       const formats = unique.map((u) => {
         const lower = u.toLowerCase();
         const isHls = lower.includes('.m3u8');
-        const ext = lower.includes('.webm') ? 'webm' : 'mp4';
+        const ext = isHls
+          ? 'mp4'
+          : /\.webm(?:[?#]|$)/.test(lower)
+            ? 'webm'
+            : /\.(ogg|ogv)(?:[?#]|$)/.test(lower)
+              ? 'ogg'
+              : /\.mkv(?:[?#]|$)/.test(lower)
+                ? 'mkv'
+                : /\.mov(?:[?#]|$)/.test(lower)
+                  ? 'mov'
+                  : 'mp4';
         return {
           id: createId('fmt'),
           url: u,
@@ -680,9 +701,9 @@ import {
       .caption {
         padding: 2px 7px;
         border-radius: 6px;
-        background: #19191b;
-        color: #ededed;
-        border: 1px solid rgba(255, 255, 255, 0.14);
+        background: #0b1f3a;
+        color: #f0f4f8;
+        border: 1px solid rgba(240, 244, 248, 0.16);
         font-size: 11px;
         font-weight: 600;
         line-height: 14px;
@@ -691,8 +712,8 @@ import {
         font-variant-numeric: tabular-nums;
       }
       .caption.active {
-        background: #f05818;
-        border-color: #f05818;
+        background: #ff6b5b;
+        border-color: #ff6b5b;
         color: #ffffff;
       }
       .dismiss {
@@ -702,9 +723,9 @@ import {
         width: 18px;
         height: 18px;
         border-radius: 999px;
-        background: #19191b;
-        color: #a1a1a6;
-        border: 1px solid rgba(255, 255, 255, 0.16);
+        background: #0b1f3a;
+        color: #a8bdd4;
+        border: 1px solid rgba(240, 244, 248, 0.18);
         font-size: 11px;
         line-height: 1;
         display: flex;
@@ -715,24 +736,24 @@ import {
         transition: opacity 140ms ease, color 140ms ease;
       }
       .wrap:hover .dismiss { opacity: 1; }
-      .dismiss:hover { color: #ffffff; background: #2b2b2e; }
+      .dismiss:hover { color: #ffffff; background: #122b4d; }
 
       .popover {
         display: none;
         margin-top: 8px;
         width: 356px;
-        background: #1a1a1d;
-        color: #f2f1ef;
-        border: 1px solid rgba(255, 255, 255, 0.12);
+        background: #0b1f3a;
+        color: #f0f4f8;
+        border: 1px solid rgba(240, 244, 248, 0.14);
         border-radius: 12px;
-        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+        box-shadow: 0 12px 32px rgba(7, 20, 38, 0.56);
         overflow: hidden;
       }
       .popover.open { display: flex; flex-direction: column; }
       .pop-head {
         height: 44px;
         padding: 0 12px;
-        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        border-bottom: 1px solid rgba(240, 244, 248, 0.1);
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -744,7 +765,7 @@ import {
         font-size: 13px;
         font-weight: 500;
         line-height: 1;
-        color: #f2f1ef;
+        color: #f0f4f8;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -753,9 +774,9 @@ import {
         width: 28px;
         height: 28px;
         border-radius: 6px;
-        background: #232327;
-        border: 1px solid rgba(255, 255, 255, 0.08);
-        color: #a5a5ac;
+        background: #122b4d;
+        border: 1px solid rgba(240, 244, 248, 0.1);
+        color: #a8bdd4;
         cursor: pointer;
         display: inline-flex;
         align-items: center;
@@ -763,13 +784,13 @@ import {
         flex-shrink: 0;
         transition: background-color 140ms ease, color 140ms ease;
       }
-      .close-btn:hover { background: #2c2c31; color: #f2f1ef; }
+      .close-btn:hover { background: #193861; color: #f0f4f8; }
 
       .tabs-bar {
         height: 44px;
         padding: 0 12px;
-        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-        background: rgba(20, 20, 22, 0.65);
+        border-bottom: 1px solid rgba(240, 244, 248, 0.1);
+        background: rgba(7, 20, 38, 0.7);
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -779,8 +800,8 @@ import {
         height: 28px;
         padding: 2px;
         border-radius: 6px;
-        background: #232327;
-        border: 1px solid rgba(255, 255, 255, 0.08);
+        background: #122b4d;
+        border: 1px solid rgba(240, 244, 248, 0.1);
         display: inline-flex;
         align-items: center;
         gap: 2px;
@@ -791,7 +812,7 @@ import {
         border-radius: 4px;
         border: 1px solid transparent;
         background: transparent;
-        color: #7c7c84;
+        color: #7691b0;
         font-size: 11px;
         font-weight: 500;
         line-height: 1;
@@ -801,17 +822,17 @@ import {
         justify-content: center;
         transition: color 140ms ease, background-color 140ms ease;
       }
-      .tab-btn:hover { color: #f2f1ef; }
+      .tab-btn:hover { color: #f0f4f8; }
       .tab-btn.active {
-        background: #1a1a1d;
-        border-color: rgba(255, 255, 255, 0.14);
-        color: #f2f1ef;
+        background: #0b1f3a;
+        border-color: rgba(15, 163, 177, 0.45);
+        color: #f0f4f8;
       }
       .best-btn {
         height: 28px;
         padding: 0 10px;
         border-radius: 6px;
-        background: #f05818;
+        background: #ff6b5b;
         color: #ffffff;
         border: 1px solid transparent;
         font-size: 11px;
@@ -826,7 +847,7 @@ import {
         flex-shrink: 0;
         transition: background-color 140ms ease, transform 100ms ease;
       }
-      .best-btn:hover { background: #dc4c10; }
+      .best-btn:hover { background: #f25746; }
       .best-btn:active { transform: scale(0.97); }
       .best-btn svg { display: block; flex-shrink: 0; }
       .best-btn .btn-lbl { display: inline-flex; align-items: center; line-height: 1; transform: translateY(-0.5px); }
@@ -834,9 +855,9 @@ import {
       .pop-body {
         max-height: 264px;
         overflow-y: auto;
+        scrollbar-width: none;
       }
-      .pop-body::-webkit-scrollbar { width: 6px; }
-      .pop-body::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.16); border-radius: 99px; }
+      .pop-body::-webkit-scrollbar { display: none; }
 
       .fmt-row {
         height: 44px;
@@ -845,11 +866,11 @@ import {
         align-items: center;
         justify-content: space-between;
         gap: 8px;
-        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        border-bottom: 1px solid rgba(240, 244, 248, 0.08);
         transition: background-color 140ms ease;
       }
       .fmt-row:last-child { border-bottom: none; }
-      .fmt-row:hover { background: #232327; }
+      .fmt-row:hover { background: #122b4d; }
       .fmt-left {
         display: flex;
         align-items: center;
@@ -862,7 +883,7 @@ import {
         font-size: 12px;
         font-weight: 500;
         line-height: 1;
-        color: #f2f1ef;
+        color: #f0f4f8;
         white-space: nowrap;
         width: 62px;
         flex-shrink: 0;
@@ -870,7 +891,7 @@ import {
       .fmt-meta {
         font-size: 11px;
         line-height: 1;
-        color: #7c7c84;
+        color: #7691b0;
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
         white-space: nowrap;
         overflow: hidden;
@@ -881,7 +902,7 @@ import {
         height: 28px;
         padding: 0;
         border-radius: 6px;
-        background: #f05818;
+        background: #ff6b5b;
         color: #ffffff;
         border: 1px solid transparent;
         cursor: pointer;
@@ -891,7 +912,7 @@ import {
         flex-shrink: 0;
         transition: background-color 140ms ease, transform 100ms ease;
       }
-      .fmt-btn:hover { background: #dc4c10; }
+      .fmt-btn:hover { background: #f25746; }
       .fmt-btn:active { transform: scale(0.95); }
       .fmt-btn svg { display: block; flex-shrink: 0; }
       .empty-msg {
@@ -1199,6 +1220,9 @@ import {
     }
   });
 
+  // Handshake with document_start MAIN-world page-hook so any early payloads are replayed now
+  window.postMessage({ type: 'DLOADER_CONTENT_READY' }, '*');
+
   // Live progress updates on the floating mascot caption + settings sync
   if (isContextValid()) {
     chrome.storage.local.get('dloader_settings', (res) => {
@@ -1212,7 +1236,7 @@ import {
 
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area === 'local' && changes[STORAGE_KEYS.SETTINGS]) {
-        inlineButtonEnabled = changes[STORAGE_KEYS.SETTINGS].newValue?.inlineButton ?? true;
+        inlineButtonEnabled = Boolean(changes[STORAGE_KEYS.SETTINGS].newValue?.inlineButton);
         skipAdVideos = changes[STORAGE_KEYS.SETTINGS].newValue?.skipAdVideos ?? true;
         if (!inlineButtonEnabled) removeFloatingWidget();
         else scanAndReportPage();
@@ -1241,6 +1265,9 @@ import {
     chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       if (msg?.action === 'COLLECT_PAGE_MEDIA') {
         scanAndReportPage();
+        if (isYoutubeHost()) {
+          window.postMessage({ type: 'DLOADER_REQUEST_YOUTUBE_EXTRACT' }, '*');
+        }
         sendResponse({ ok: true });
         return true;
       }

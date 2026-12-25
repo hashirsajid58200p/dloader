@@ -2,7 +2,8 @@
 
 export const DEFAULT_SETTINGS = {
   themeMode: 'dark',
-  inlineButton: true,
+  inlineButton: false,
+  uiDefaultsVersion: 2,
   skipAdVideos: true,
   companion_enabled: false,
   /** When true, recovered downloads auto-resume after startup; default is paused + Resume all. */
@@ -212,6 +213,8 @@ export function guessExtFromContentType(contentType, url = '') {
   if (ct.includes('mpegurl') || url.toLowerCase().includes('.m3u8')) return 'mp4';
   if (ct.includes('dash+xml') || url.toLowerCase().includes('.mpd')) return 'mp4';
   if (ct.includes('video/webm') || url.toLowerCase().includes('.webm')) return 'webm';
+  if (ct.includes('video/ogg') || ct.includes('audio/ogg') || /\.(ogg|ogv)(?:[?#]|$)/i.test(url)) return 'ogg';
+  if (ct.includes('video/quicktime') || /\.mov(?:[?#]|$)/i.test(url)) return 'mov';
   if (ct.includes('audio/mp4') || ct.includes('audio/aac') || url.toLowerCase().includes('.m4a')) return 'm4a';
   if (ct.includes('audio/mpeg') || url.toLowerCase().includes('.mp3')) return 'mp3';
   if (ct.includes('audio/webm') || ct.includes('audio/opus')) return 'webm';

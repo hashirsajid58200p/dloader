@@ -1,0 +1,295 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { DotGridBackground } from '../components/DotGridBackground';
+import BlurText from '../components/reactbits/BlurText';
+import { BrowserInstallCta } from '../components/BrowserInstallCta';
+import { LiveEngineShowcase, type ShowcaseSlide } from '../components/LiveEngineShowcase';
+import { BrowserStrip } from '../components/BrowserStrip';
+import { FeatureBento } from '../components/FeatureBento';
+import { CrashRecoveryFlow } from '../components/CrashRecoveryFlow';
+import { ManagerPreview, type ManagerSlide } from '../components/ManagerPreview';
+import { ProofGallery, type ProofShot } from '../components/ProofGallery';
+import { FaqAccordion } from '../components/FaqAccordion';
+import { AppIcon } from '../components/AppIcon';
+
+const githubHref = 'https://github.com/hashirsajid58200p/dloader';
+
+const showcaseSlides: ShowcaseSlide[] = [
+  {
+    id: 'youtube',
+    label: 'YouTube 4K UHD',
+    url: 'https://www.youtube.com/watch?v=aqz-KE-bpKQ',
+    badge: '2160p 60fps + MP3',
+    headline: 'SD to 4K UHD split A/V + 320k MP3',
+    caption: 'Detects 8 video qualities, MP3/M4A audio, subtitles, and max-res thumbnails with zero floating widgets on the player.',
+    src: '/images/live/youtube-4k.png',
+    alt: 'Dloader popup open on YouTube Big Buck Bunny 4K 60fps listing 2160p 4K, 1440p, 1080p, 720p, 480p, Audio, Subs, and Thumb tabs',
+  },
+  {
+    id: 'manager',
+    label: 'Download Manager',
+    url: 'chrome-extension://dloader/manager.html',
+    badge: '64-Chunk Map',
+    headline: 'IDM-style Manager backed by the durable journal',
+    caption: 'Live per-chunk segment bar, throughput graph, per-job connection & speed caps, and instant completed file handoff.',
+    src: '/images/live/download-manager.png',
+    alt: 'Dloader Download Manager showing live 64-chunk HLS segment bar, throughput graph, and completed verified MP4 and MP3 files',
+  },
+  {
+    id: 'hls',
+    label: 'HLS Multi-Bitrate',
+    url: 'https://hlsjs.video-dev.org/demo/',
+    badge: 'HLS · .m3u8',
+    headline: 'Adaptive HLS playlists staged chunk-by-chunk',
+    caption: 'Parses master playlists (including AES-128 & EXT-X-MAP), stages every segment in OPFS, and remuxes at constant RAM.',
+    src: '/images/live/hls-demo.png',
+    alt: 'Dloader popup open on live HLS.js demo detecting 1080p, 720p, 480p, 240p, and 184p HLS variants',
+  },
+  {
+    id: 'direct',
+    label: 'Direct HTML5 MP4',
+    url: 'https://www.w3schools.com/html/html5_video.asp',
+    badge: 'Parallel Range',
+    headline: 'Instant direct video capture with ETag validation',
+    caption: 'Splits Range-capable files across parallel connections and checks If-Range validators so resumes never splice mismatched files.',
+    src: '/images/live/w3schools-direct.png',
+    alt: 'Dloader popup open on W3Schools HTML5 Video page listing direct MP4 and OGG formats alongside the video player',
+  },
+];
+
+const managerSlides: ManagerSlide[] = [
+  {
+    id: 'manager',
+    label: 'Download Manager',
+    caption: 'Full-tab IDM-style manager with live segmented chunk map, global speed graph, and per-job connection & bandwidth caps.',
+    src: '/images/download-manager.png',
+    alt: 'Dloader Download Manager in Navy and Teal theme with live chunk map and speed graph',
+    wide: true,
+  },
+  {
+    id: 'recovery',
+    label: 'Crash Recovery',
+    caption: 'After a crash or browser restart, Dloader verifies the crash tail in OPFS and surfaces a one-click Resume All banner.',
+    src: '/images/manager-recovery.png',
+    alt: 'Dloader Download Manager showing Recovered 1 download banner and resumable chunk state',
+    wide: true,
+  },
+  {
+    id: 'videos',
+    label: 'Popup · Formats',
+    caption: 'Clean toolbar popup showing 2160p 4K through 144p, Audio (320k/192k/128k MP3 & M4A), Subtitles, and Thumbnails.',
+    src: '/images/popup-videos-dark.png',
+    alt: 'Dloader dark Navy popup showing detected 4K video qualities',
+    wide: false,
+  },
+  {
+    id: 'queue',
+    label: 'Popup · Queue',
+    caption: 'Compact live queue with real-time progress bar, speed, ETA, Pause/Resume controls, and direct Open file buttons.',
+    src: '/images/popup-queue-dark.png',
+    alt: 'Dloader compact popup Queue tab with active HLS download and completed verified files',
+    wide: false,
+  },
+  {
+    id: 'settings',
+    label: 'Settings · Light',
+    caption: 'Crisp Pearl light theme with opt-in inline button (off by default), ad-video filter, parallel threads, and speed cap.',
+    src: '/images/popup-settings-light.png',
+    alt: 'Dloader Settings panel in Pearl light theme showing Inline video button disabled by default',
+    wide: false,
+  },
+];
+
+const proofShots: ProofShot[] = [
+  {
+    id: 'proof-youtube',
+    tag: 'youtube.com',
+    title: '4K 60fps split A/V & 320k MP3 in-browser',
+    caption: 'Detected 8 video resolutions up to 2160p 4K plus MP3/M4A audio and subtitles with zero page overlays.',
+    src: '/images/live/youtube-4k.png',
+    alt: 'Live Chromium capture of Dloader on YouTube 4K video',
+  },
+  {
+    id: 'proof-hls',
+    tag: 'hlsjs.video-dev.org',
+    title: 'Multi-bitrate HLS paused & resumed cleanly',
+    caption: 'Parsed all 5 HLS variants, staged segments into OPFS, paused mid-transfer, and resumed from the exact checkpoint.',
+    src: '/images/live/hls-demo.png',
+    alt: 'Live Chromium capture of Dloader on HLS.js streaming demo',
+  },
+  {
+    id: 'proof-w3',
+    tag: 'w3schools.com',
+    title: 'Direct HTML5 MP4 verified & handed off',
+    caption: 'Detected MP4, OGG, and MP3 tracks immediately and verified full byte count before handing off to browser Downloads.',
+    src: '/images/live/w3schools-direct.png',
+    alt: 'Live Chromium capture of Dloader on W3Schools HTML5 Video page',
+  },
+];
+---
+
+<BaseLayout
+  title="Dloader — Crash-only video & audio downloader for Chrome and Firefox"
+  description="Free open-source Manifest V3 video & audio downloader with OPFS chunk staging, strict IndexedDB journaling, parallel Range/HLS/DASH/split A/V engines, and constant-RAM MediaBunny muxing."
+  path="/"
+>
+  <!-- 1. Centered Hero + Interactive Teal DotGrid + BlurText + 4-Tab Live Chromium Showcase -->
+  <section class="hero-band">
+    <div class="hero-canvas-layer">
+      <DotGridBackground client:idle />
+    </div>
+
+    <div class="container hero-inner">
+      <div class="hero-center">
+        <a href="/download" class="hero-pill">
+          <span class="hero-pill-dot" aria-hidden="true"></span>
+          <span>Dloader 0.1 &middot; Manifest V3 &middot; 528/528 Chaos Proven</span>
+        </a>
+
+        <h1 class="hero-title">
+          <BlurText
+            client:load
+            text="Never restart a video download from zero."
+            delay={45}
+            stepDuration={0.26}
+            animateBy="words"
+            direction="top"
+            className="hero-blur-text"
+          />
+        </h1>
+
+        <p class="hero-sub">
+          Download direct MP4s, HLS, DASH, and split 4K A/V inside Chrome and Firefox with OPFS
+          staging and strict IndexedDB journaling — so crashes and drops resume from the last
+          verified chunk.
+        </p>
+
+        <div class="hero-actions">
+          <BrowserInstallCta client:load size="lg" variant="coral" />
+          <a
+            href={githubHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="btn-cta btn-ghost-outline btn-lg"
+          >
+            <AppIcon name="simple-icons:github" size={17} />
+            <span>View on GitHub</span>
+          </a>
+        </div>
+
+        <div class="hero-metrics">
+          <span class="hero-metric">
+            <AppIcon name="ph:check-circle-duotone" size={16} style={{ color: 'var(--teal)' }} />
+            <strong>528/528</strong> chaos passes
+          </span>
+          <span class="hero-metric">
+            <AppIcon name="ph:shield-check-duotone" size={16} style={{ color: 'var(--teal)' }} />
+            <strong>0</strong> silent corruptions
+          </span>
+          <span class="hero-metric">
+            <AppIcon name="ph:lock-key-duotone" size={16} style={{ color: 'var(--coral)' }} />
+            <strong>100%</strong> local &amp; MIT open source
+          </span>
+        </div>
+      </div>
+
+      <div id="live-showcase" class="hero-showcase">
+        <LiveEngineShowcase client:load slides={showcaseSlides} />
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. Browser Strip -->
+  <section class="browsers-band">
+    <div class="container browsers-inner">
+      <p class="browsers-label">Native Manifest V3 engine for desktop browsers</p>
+      <BrowserStrip client:visible />
+    </div>
+  </section>
+
+  <!-- 3. Asymmetric Feature Bento -->
+  <section id="features" class="section">
+    <div class="container">
+      <h2 class="section-title-center">Built like a desktop manager, right inside your browser</h2>
+      <FeatureBento client:visible popupSrc="/images/popup-overview.png" />
+    </div>
+  </section>
+
+  <!-- 4. Interactive Crash-Only Write-Ordering & Fault Recovery Visualizer -->
+  <section id="architecture" class="section section-alt">
+    <div class="container">
+      <div class="section-head-center">
+        <h2>Crash-only by design. Zero silent corruption.</h2>
+        <p>
+          Pick any real-world failure below to trace how Dloader’s OPFS write ordering, CRC32
+          verification, and strict IndexedDB journal protect every byte.
+        </p>
+      </div>
+
+      <CrashRecoveryFlow client:visible />
+    </div>
+  </section>
+
+  <!-- 5. 5-Tab Real Extension UI & Download Manager Explorer -->
+  <section class="section">
+    <div class="container">
+      <div class="section-head-center">
+        <h2>Chunk maps, live speed graphs, and calm recovery</h2>
+        <p>
+          Inspect every active chunk in the full Download Manager or stay light inside the compact
+          toolbar popup.
+        </p>
+      </div>
+
+      <ManagerPreview client:visible slides={managerSlides} />
+    </div>
+  </section>
+
+  <!-- 6. Click-to-Zoom Real Chromium Proof Gallery -->
+  <section class="section section-alt">
+    <div class="container">
+      <div class="section-head-center">
+        <h2>Verified live across global video platforms</h2>
+        <p>Every screenshot below is captured live in Chromium MV3. Click any card to inspect full size.</p>
+      </div>
+
+      <ProofGallery client:visible shots={proofShots} />
+    </div>
+  </section>
+
+  <!-- 7. Clean Short FAQ -->
+  <section id="faq" class="section">
+    <div class="container faq-narrow">
+      <h2 class="section-title-center">Questions</h2>
+      <FaqAccordion client:visible />
+    </div>
+  </section>
+
+  <!-- 8. Closing Navy Showcase Band with 2K Mascot -->
+  <section class="closing-band">
+    <div class="container closing-inner">
+      <img
+        src="/images/mascot-ready.png"
+        alt="Dloader mascot ready to download"
+        width="96"
+        height="96"
+        class="closing-mascot"
+        loading="lazy"
+      />
+      <h2>Stop watching large downloads restart at 92%.</h2>
+      <p>Free, MIT open-source, and 100% local for Chrome, Edge, Brave, and Firefox 128+.</p>
+      <div class="closing-actions">
+        <BrowserInstallCta client:visible size="lg" variant="coral" />
+        <a
+          href={githubHref}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="btn-cta btn-on-dark-outline btn-lg"
+        >
+          <AppIcon name="simple-icons:github" size={17} />
+          <span>View on GitHub</span>
+        </a>
+      </div>
+    </div>
+  </section>
+</BaseLayout>

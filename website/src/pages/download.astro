@@ -1,0 +1,79 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { AppIcon } from '../components/AppIcon';
+
+const githubHref = 'https://github.com/hashirsajid58200p/dloader';
+---
+
+<BaseLayout
+  title="Download Dloader — Chrome, Edge, Brave & Firefox 128+"
+  description="Install Dloader v0.1.0 in Chrome, Edge, Brave, or Firefox 128+ from source or release builds."
+  path="/download"
+>
+  <section class="subpage-hero">
+    <div class="container">
+      <h1>Install Dloader</h1>
+      <p>
+        Dloader v0.1.0 runs natively inside Chrome, Edge, Brave, and Firefox 128+ with zero
+        external companion required on the reliability path.
+      </p>
+      <div style="margin-top: 22px; display: flex; flex-wrap: wrap; gap: 12px;">
+        <a
+          href={githubHref}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="btn-cta btn-coral btn-md"
+        >
+          <AppIcon name="simple-icons:github" size={17} />
+          <span>Get Source &amp; Releases on GitHub</span>
+        </a>
+      </div>
+    </div>
+  </section>
+
+  <section class="container">
+    <div class="doc-grid two-col">
+      <div class="doc-card">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <AppIcon name="logos:chrome" size={24} />
+          <h2>Chrome, Brave &amp; Edge</h2>
+        </div>
+        <ol>
+          <li>Build from source or unzip the Chromium release bundle.</li>
+          <li>Open <code class="mono">chrome://extensions</code> (or <code class="mono">edge://extensions</code> / <code class="mono">brave://extensions</code>).</li>
+          <li>Toggle <strong>Developer mode</strong> on in the top-right corner.</li>
+          <li>Click <strong>Load unpacked</strong> and select the <code class="mono">dist/chrome/</code> folder.</li>
+          <li>Pin the Dloader icon to your toolbar and open any video page.</li>
+        </ol>
+      </div>
+
+      <div class="doc-card">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <AppIcon name="logos:firefox" size={24} />
+          <h2>Firefox 128+</h2>
+        </div>
+        <ol>
+          <li>Build from source to generate <code class="mono">dist/dloader-0.1.0-firefox.zip</code>.</li>
+          <li>Open <code class="mono">about:debugging#/runtime/this-firefox</code>.</li>
+          <li>Click <strong>Load Temporary Add-on…</strong> and select the Firefox zip (or <code class="mono">dist/firefox/manifest.json</code>).</li>
+          <li>Keep the Dloader Manager tab open while active downloads transfer.</li>
+        </ol>
+      </div>
+
+      <div class="doc-card" style="grid-column: 1 / -1;">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <AppIcon name="ph:terminal-window-duotone" size={22} style={{ color: 'var(--teal)' }} />
+          <h2>Build From Source (Node.js 20+)</h2>
+        </div>
+        <pre class="code-block"><code>git clone https://github.com/hashirsajid58200p/dloader.git
+cd dloader
+npm ci
+npm run ci          # lint + typecheck + 53 unit tests + Chrome &amp; Firefox build</code></pre>
+        <p>
+          Optional companion daemon (<code class="mono">companion_enabled</code>, off by default):
+          run <code class="mono">./companion/install.sh</code> or <code class="mono">companion\install.bat</code> only if you want local <code class="mono">yt-dlp</code> / <code class="mono">ffmpeg</code> workflows.
+        </p>
+      </div>
+    </div>
+  </section>
+</BaseLayout>

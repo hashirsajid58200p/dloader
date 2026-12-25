@@ -168,12 +168,12 @@ async function pingUntilReady(attempts, pingMs) {
 export async function ensureEngineHost(opts = {}) {
   const { forceRespawn = false, onRespawn } = opts;
 
-  return withStorageLock('engine_host_lifecycle', async () => {
+  const outcome = await withStorageLock('engine_host_lifecycle', async () => {
     if (!forceRespawn) {
       const state = await getHostHeartbeatState();
       if (isHeartbeatFresh(state)) {
         const pong = await pingEngineHost(1200);
-        if (pong) return true;
+        if (pong) return { ok: true, respawned: false };
       }
     }
 
@@ -202,8 +202,7 @@ export async function ensureEngineHost(opts = {}) {
     // Keep this short — a ready Manager answers HOST_PING immediately (even before worker READY).
     const pingAttempts = IS_FIREFOX ? 10 : 6;
     if (await pingUntilReady(pingAttempts, 600)) {
-      if (onRespawn) await onRespawn();
-      return true;
+      return { ok: true, respawned: true };
     }
 
     // Firefox: discard zombie Manager tabs and open a fresh host once.
@@ -211,13 +210,18 @@ export async function ensureEngineHost(opts = {}) {
       await ensureManagerTab(true, { forceNew: true });
       await new Promise((r) => setTimeout(r, 1000));
       if (await pingUntilReady(12, 600)) {
-        if (onRespawn) await onRespawn();
-        return true;
+        return { ok: true, respawned: true };
       }
     }
 
-    return false;
+    return { ok: false, respawned: false };
   });
+
+  // Run recovery callback OUTSIDE engine_host_lifecycle lock so verifyTailJob / sendToEngineHost cannot deadlock.
+  if (outcome.ok && outcome.respawned && onRespawn) {
+    await onRespawn();
+  }
+  return outcome.ok;
 }
 
 /**

@@ -148,6 +148,15 @@ function isNetworkFailure(err) {
  * @property {(jobId: string, err: { state: string, errorCode: string, errorMessage: string }) => Promise<void> | void} onError
  */
 
+/**
+ * googlevideo.com mobile-client URLs reject desktop YouTube cookies with HTTP 403.
+ * @param {string} url
+ * @returns {RequestCredentials}
+ */
+function credentialsForUrl(url) {
+  return String(url || '').includes('googlevideo.com') ? 'omit' : 'include';
+}
+
 export class RangeDownloadEngine {
   /**
    * @param {{
@@ -341,11 +350,12 @@ export class RangeDownloadEngine {
       // 1. Cheap HEAD probe first
       let headResp = null;
       const headGate = withTimeout(signal);
+      const creds = credentialsForUrl(url);
       try {
         headResp = await raceTimeout(
           this._fetch(url, {
             method: 'HEAD',
-            credentials: 'include',
+            credentials: creds,
             headers: { ...baseHeaders },
             signal: headGate.signal
           })
@@ -364,7 +374,7 @@ export class RangeDownloadEngine {
       }
       headGate.clear();
 
-      if (headResp.status === 403 || headResp.status === 410) {
+      if (headResp.status === 410) {
         throw new DloaderError(ERROR_CODES.URL_EXPIRED, `Probe failed with HTTP ${headResp.status}`);
       }
       if (headResp.status === 429 || headResp.status === 503) {
@@ -391,13 +401,13 @@ export class RangeDownloadEngine {
         }
       }
 
-      // 2. Fallback: GET with Range: bytes=0-0 (definitively proves 206 vs 200)
+      // 2. Fallback: GET with Range: bytes=0-0 (also recovers CDNs that reject HEAD with 403)
       const getGate = withTimeout(signal);
       try {
         const getResp = await raceTimeout(
           this._fetch(url, {
             method: 'GET',
-            credentials: 'include',
+            credentials: creds,
             headers: { ...baseHeaders, Range: 'bytes=0-0' },
             signal: getGate.signal
           })
@@ -518,7 +528,7 @@ export class RangeDownloadEngine {
       signal.addEventListener('abort', onParentAbort, { once: true });
       const probeTimer = setTimeout(() => probeAc.abort(), 3500);
       try {
-        const resp = await this._fetch(url, { method: 'HEAD', credentials: 'include', signal: probeAc.signal });
+        const resp = await this._fetch(url, { method: 'HEAD', credentials: credentialsForUrl(url), signal: probeAc.signal });
         clearTimeout(probeTimer);
         signal.removeEventListener('abort', onParentAbort);
         if (resp.status === 403 || resp.status === 410) {
@@ -584,7 +594,7 @@ export class RangeDownloadEngine {
 
       const resp = await this._fetch(rec.source.url, {
         method: 'GET',
-        credentials: 'include',
+        credentials: credentialsForUrl(rec.source.url),
         headers: reqHeaders,
         signal: chunkAc.signal
       });
@@ -755,7 +765,7 @@ export class RangeDownloadEngine {
     try {
       const resp = await this._fetch(rec.source.url, {
         method: 'GET',
-        credentials: 'include',
+        credentials: credentialsForUrl(rec.source.url),
         signal: streamAc.signal
       });
       resetStallTimer();

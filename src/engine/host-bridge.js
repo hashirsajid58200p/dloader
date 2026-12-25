@@ -17,6 +17,7 @@ export function initEngineHostBridge({ hostKind }) {
   /** @type {Worker | null} */
   let worker = null;
   let workerAlive = false;
+  let workerSpawning = false;
   /** @type {string} */
   let workerError = '';
   let isLeader = false;
@@ -44,9 +45,16 @@ export function initEngineHostBridge({ hostKind }) {
 
   function notifyWorkerReady() {
     workerAlive = true;
+    workerSpawning = false;
     workerError = '';
     const waiters = workerReadyWaiters.splice(0, workerReadyWaiters.length);
     for (const wfn of waiters) wfn();
+  }
+
+  function ensureWorkerStarted() {
+    if (worker && workerAlive) return;
+    if (workerSpawning && !workerError) return;
+    spawnWorker();
   }
 
   function waitForWorkerReady(timeoutMs = 12000) {
@@ -177,6 +185,7 @@ export function initEngineHostBridge({ hostKind }) {
   function spawnWorker() {
     spawnGeneration += 1;
     const gen = spawnGeneration;
+    workerSpawning = true;
     if (worker) {
       try {
         worker.terminate();
@@ -211,6 +220,7 @@ export function initEngineHostBridge({ hostKind }) {
       })
       .catch((err) => {
         if (gen !== spawnGeneration) return;
+        workerSpawning = false;
         workerError = err?.message || String(err);
         sendHeartbeat();
       });
@@ -298,7 +308,7 @@ export function initEngineHostBridge({ hostKind }) {
       case 'START_ENGINE_JOB':
       case 'START_OFFSCREEN_DOWNLOAD':
       case 'START_WORKER_DOWNLOAD': {
-        if (!worker || !workerAlive) spawnWorker();
+        ensureWorkerStarted();
         const startReqId = createId('rpc');
         activeJobIds.add(msg.jobId);
         (async () => {
@@ -358,32 +368,67 @@ export function initEngineHostBridge({ hostKind }) {
         return true;
 
       case 'RESUME_ENGINE_JOB':
-      case 'RESUME_OFFSCREEN_JOB':
-        if (!worker || !workerAlive) spawnWorker();
+      case 'RESUME_OFFSCREEN_JOB': {
+        ensureWorkerStarted();
         activeJobIds.add(msg.jobId);
-        worker?.postMessage({
-          cmd: 'RESUME_JOB',
-          jobId: msg.jobId,
-          newUrl: msg.newUrl,
-          newAudioUrl: msg.newAudioUrl,
-          headers: msg.headers,
-          refreshPlan: msg.refreshPlan,
-          threads: msg.threads,
-          speedLimitBps: msg.speedLimitBps,
-          mediabunnyWorkerUrl
+        (async () => {
+          const ready = workerAlive || (await waitForWorkerReady(15000));
+          if (!ready || !worker) {
+            activeJobIds.delete(msg.jobId);
+            sendResponse({ ok: false, error: workerError || 'Engine worker failed to become ready' });
+            return;
+          }
+          worker.postMessage({
+            cmd: 'RESUME_JOB',
+            jobId: msg.jobId,
+            newUrl: msg.newUrl,
+            newAudioUrl: msg.newAudioUrl,
+            headers: msg.headers,
+            refreshPlan: msg.refreshPlan,
+            format: msg.format,
+            filename: msg.filename,
+            title: msg.title,
+            host: msg.host,
+            pageUrl: msg.pageUrl,
+            threads: msg.threads,
+            speedLimitBps: msg.speedLimitBps,
+            mediabunnyWorkerUrl
+          });
+          sendResponse({ ok: true });
+        })().catch((err) => {
+          activeJobIds.delete(msg.jobId);
+          sendResponse({ ok: false, error: err?.message || String(err) });
         });
-        sendResponse({ ok: true });
         return true;
+      }
 
       case 'VERIFY_TAIL_JOB': {
-        if (!worker || !workerAlive) spawnWorker();
+        ensureWorkerStarted();
         const reqId = createId('rpc');
-        rpcWaiters.set(reqId, (result) => sendResponse(result));
-        worker?.postMessage({
-          cmd: 'VERIFY_TAIL_JOB',
-          reqId,
-          jobId: msg.jobId,
-          tailCount: msg.tailCount || 4
+        (async () => {
+          const ready = workerAlive || (await waitForWorkerReady(15000));
+          if (!ready || !worker) {
+            sendResponse({ ok: false, error: workerError || 'Engine worker failed to become ready' });
+            return;
+          }
+          const timer = setTimeout(() => {
+            if (rpcWaiters.has(reqId)) {
+              rpcWaiters.delete(reqId);
+              sendResponse({ ok: false, error: 'VERIFY_TAIL_JOB timeout' });
+            }
+          }, 12000);
+          rpcWaiters.set(reqId, (result) => {
+            clearTimeout(timer);
+            sendResponse(result);
+          });
+          worker.postMessage({
+            cmd: 'VERIFY_TAIL_JOB',
+            reqId,
+            jobId: msg.jobId,
+            tailCount: msg.tailCount || 4
+          });
+        })().catch((err) => {
+          sendResponse({ ok: false, error: err?.message || String(err) });
         });
         return true;
       }
@@ -426,27 +471,41 @@ export function initEngineHostBridge({ hostKind }) {
         return true;
 
       case 'STORAGE_SELF_TEST': {
-        if (!worker || !workerAlive) spawnWorker();
+        ensureWorkerStarted();
         const reqId = createId('rpc');
-        rpcWaiters.set(reqId, (result) => sendResponse(result));
-        worker?.postMessage({
-          cmd: 'STORAGE_SELF_TEST',
-          reqId,
-          phase: msg.phase || 'write',
-          jobId: msg.jobId || 'opfs_probe_job'
-        });
+        (async () => {
+          const ready = workerAlive || (await waitForWorkerReady(15000));
+          if (!ready || !worker) {
+            sendResponse({ ok: false, error: workerError || 'Engine worker not ready' });
+            return;
+          }
+          rpcWaiters.set(reqId, (result) => sendResponse(result));
+          worker.postMessage({
+            cmd: 'STORAGE_SELF_TEST',
+            reqId,
+            phase: msg.phase || 'write',
+            jobId: msg.jobId || 'opfs_probe_job'
+          });
+        })().catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
         return true;
       }
 
       case 'CHAOS_SET_STORAGE_ESTIMATE': {
-        if (!worker || !workerAlive) spawnWorker();
+        ensureWorkerStarted();
         const reqId = createId('rpc');
-        rpcWaiters.set(reqId, (result) => sendResponse(result));
-        worker?.postMessage({
-          cmd: 'SET_CHAOS_STORAGE_ESTIMATE',
-          reqId,
-          estimate: msg.estimate ?? null
-        });
+        (async () => {
+          const ready = workerAlive || (await waitForWorkerReady(15000));
+          if (!ready || !worker) {
+            sendResponse({ ok: false, error: workerError || 'Engine worker not ready' });
+            return;
+          }
+          rpcWaiters.set(reqId, (result) => sendResponse(result));
+          worker.postMessage({
+            cmd: 'SET_CHAOS_STORAGE_ESTIMATE',
+            reqId,
+            estimate: msg.estimate ?? null
+          });
+        })().catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
         return true;
       }
 

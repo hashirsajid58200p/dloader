@@ -66,6 +66,7 @@ const ORPHAN_STATES = new Set([
  * @property {(banner: RecoveryBanner | null) => Promise<void>} [saveBanner]
  * @property {() => Promise<{ auto_resume_recovered?: boolean }>} [getSettings]
  * @property {(jobId: string) => Promise<void>} [autoResumeJob]
+ * @property {Set<string>} [excludeJobIds]
  */
 
 /**
@@ -89,6 +90,10 @@ export async function runRecoveryPass(reason, deps) {
   let hasUnfinishedWorkerJobs = false;
 
   for (const job of jobs) {
+    if (deps.excludeJobIds && deps.excludeJobIds.has(job.id)) {
+      if (job.engine === 'browser') hasUnfinishedWorkerJobs = true;
+      continue;
+    }
     const status = String(job.status || '');
     const state = String(job.state || '');
 

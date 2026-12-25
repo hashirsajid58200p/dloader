@@ -346,8 +346,54 @@ self.onmessage = (event) => {
       }
       resolveDurableEngineKind(jobId)
         .then((kind) => {
+          const callbacks = makeDurableCallbacks();
+          if (kind === 'none' && msg.format?.url) {
+            // Job failed during initial probe (0% before journal creation) — start cleanly with refreshed URL.
+            const protocol = String(msg.format?.protocol || 'direct');
+            const url = msg.newUrl || msg.format.url;
+            const audioUrl = msg.newAudioUrl || msg.format.audioUrl || undefined;
+            if (protocol === 'hls' || protocol === 'dash' || protocol === 'split') {
+              return segmentEngine.startJob(
+                {
+                  jobId,
+                  url,
+                  audioUrl,
+                  protocol: /** @type {'hls' | 'dash' | 'split'} */ (protocol),
+                  filename: msg.filename || 'video.mp4',
+                  title: msg.title || msg.filename || 'Video',
+                  host: msg.host || '',
+                  ext: msg.format.ext || 'mp4',
+                  headers: msg.headers || {},
+                  format: { ...msg.format, url, audioUrl: audioUrl || null },
+                  pageUrl: msg.pageUrl || '',
+                  connections: Math.min(8, Math.max(1, Number(msg.threads) || 4)),
+                  speedLimitBps: Number(msg.speedLimitBps) || 0,
+                  mediabunnyWorkerUrl: msg.mediabunnyWorkerUrl || ''
+                },
+                callbacks
+              );
+            }
+            if (protocol === 'direct' && !audioUrl) {
+              return rangeEngine.startJob(
+                {
+                  jobId,
+                  url,
+                  filename: msg.filename || 'video.mp4',
+                  title: msg.title || msg.filename || 'Video',
+                  host: msg.host || '',
+                  ext: msg.format.ext || 'mp4',
+                  headers: msg.headers || {},
+                  format: { ...msg.format, url },
+                  pageUrl: msg.pageUrl || '',
+                  connections: Math.min(16, Math.max(1, Number(msg.threads) || 4)),
+                  speedLimitBps: Number(msg.speedLimitBps) || 0
+                },
+                callbacks
+              );
+            }
+          }
           if (kind === 'segments') {
-            return segmentEngine.resumeJob(jobId, makeDurableCallbacks(), {
+            return segmentEngine.resumeJob(jobId, callbacks, {
               newUrl: msg.newUrl || undefined,
               newAudioUrl: msg.newAudioUrl || undefined,
               headers: msg.headers || undefined,
@@ -357,7 +403,7 @@ self.onmessage = (event) => {
               workerUrl: msg.mediabunnyWorkerUrl || ''
             });
           }
-          return rangeEngine.resumeJob(jobId, makeDurableCallbacks(), {
+          return rangeEngine.resumeJob(jobId, callbacks, {
             newUrl: msg.newUrl || undefined,
             headers: msg.headers || undefined,
             connections: msg.threads ? Number(msg.threads) : undefined,

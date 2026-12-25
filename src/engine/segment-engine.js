@@ -229,6 +229,15 @@ function base64ToBytes(b64) {
   return out;
 }
 
+/**
+ * googlevideo.com mobile-client URLs reject desktop YouTube cookies with HTTP 403.
+ * @param {string} url
+ * @returns {RequestCredentials}
+ */
+function credentialsForUrl(url) {
+  return String(url || '').includes('googlevideo.com') ? 'omit' : 'include';
+}
+
 export class SegmentDownloadEngine {
   /**
    * @param {{
@@ -387,7 +396,7 @@ export class SegmentDownloadEngine {
       parentSignal.addEventListener('abort', onParent, { once: true });
       const timer = setTimeout(() => ac.abort(), Math.max(8000, this._stallTimeoutMs));
       try {
-        const resp = await this._fetch(url, { credentials: 'include', signal: ac.signal });
+        const resp = await this._fetch(url, { credentials: credentialsForUrl(url), signal: ac.signal });
         clearTimeout(timer);
         parentSignal.removeEventListener('abort', onParent);
 
@@ -464,7 +473,7 @@ export class SegmentDownloadEngine {
 
       const resp = await this._fetch(url, {
         method: 'GET',
-        credentials: 'include',
+        credentials: credentialsForUrl(url),
         headers,
         signal: segAc.signal
       });
@@ -658,7 +667,7 @@ export class SegmentDownloadEngine {
       const fetchPromise = this._fetch(url, {
         method: 'GET',
         headers,
-        credentials: 'include',
+        credentials: credentialsForUrl(url),
         signal: ac.signal
       });
       const timeoutPromise = new Promise((_, reject) => {
@@ -1041,7 +1050,7 @@ export class SegmentDownloadEngine {
       signal.addEventListener('abort', onParent, { once: true });
       const timer = setTimeout(() => probeAc.abort(), 3500);
       try {
-        const resp = await this._fetch(probeUrl, { method: 'HEAD', credentials: 'include', signal: probeAc.signal });
+        const resp = await this._fetch(probeUrl, { method: 'HEAD', credentials: credentialsForUrl(probeUrl), signal: probeAc.signal });
         clearTimeout(timer);
         signal.removeEventListener('abort', onParent);
         if (resp.status === 403 || resp.status === 410) {
@@ -1326,7 +1335,7 @@ export class SegmentDownloadEngine {
         try {
           const resp = await this._fetch(probeUrl, {
             method: 'HEAD',
-            credentials: 'include',
+            credentials: credentialsForUrl(probeUrl),
             signal: run.controller.signal
           });
           if (resp.status === 403 || resp.status === 410) {

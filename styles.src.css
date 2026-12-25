@@ -3,46 +3,46 @@
 @tailwind utilities;
 
 :root {
-  --bg: #141416;
-  --surface: #1a1a1d;
-  --raised: #232327;
-  --raised-hover: #2c2c31;
-  --border: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.14);
-  --text-primary: #f2f1ef;
-  --text-secondary: #a5a5ac;
-  --text-muted: #7c7c84;
-  --accent: #f05818;
-  --accent-hover: #dc4c10;
-  --accent-soft: rgba(240, 88, 24, 0.14);
+  --bg: #071426;
+  --surface: #0b1f3a;
+  --raised: #122b4d;
+  --raised-hover: #193861;
+  --border: rgba(240, 244, 248, 0.1);
+  --border-strong: rgba(240, 244, 248, 0.18);
+  --text-primary: #f0f4f8;
+  --text-secondary: #a8bdd4;
+  --text-muted: #7691b0;
+  --accent: #0fa3b1;
+  --accent-hover: #0c8c99;
+  --accent-soft: rgba(15, 163, 177, 0.16);
   --accent-fg: #ffffff;
-  --btn-primary-bg: #f05818;
-  --btn-primary-hover: #dc4c10;
+  --btn-primary-bg: #ff6b5b;
+  --btn-primary-hover: #f25746;
   --btn-primary-fg: #ffffff;
-  --gold: #f0b020;
-  --positive: #3ec982;
-  --negative: #e5484d;
+  --gold: #f5b942;
+  --positive: #22c55e;
+  --negative: #ff5a4a;
 }
 
 html.light {
-  --bg: #f7f6f4;
+  --bg: #f0f4f8;
   --surface: #ffffff;
-  --raised: #f0efec;
-  --raised-hover: #e6e4df;
-  --border: rgba(20, 20, 22, 0.08);
-  --border-strong: rgba(20, 20, 22, 0.16);
-  --text-primary: #181716;
-  --text-secondary: #52504c;
-  --text-muted: #78756f;
-  --accent: #e04d10;
-  --accent-hover: #c9420b;
-  --accent-soft: rgba(224, 77, 16, 0.11);
+  --raised: #e4ecf4;
+  --raised-hover: #d8e3ef;
+  --border: rgba(11, 31, 58, 0.09);
+  --border-strong: rgba(11, 31, 58, 0.18);
+  --text-primary: #0b1f3a;
+  --text-secondary: #354c68;
+  --text-muted: #607691;
+  --accent: #0fa3b1;
+  --accent-hover: #0c8995;
+  --accent-soft: rgba(15, 163, 177, 0.13);
   --accent-fg: #ffffff;
-  --btn-primary-bg: #e04d10;
-  --btn-primary-hover: #c9420b;
+  --btn-primary-bg: #ff6b5b;
+  --btn-primary-hover: #eb5545;
   --btn-primary-fg: #ffffff;
-  --gold: #c98f0e;
-  --positive: #16a34a;
+  --gold: #d98a0b;
+  --positive: #15803d;
   --negative: #dc2626;
 }
 
@@ -184,23 +184,15 @@ img {
   }
 }
 
+.custom-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
 .custom-scrollbar::-webkit-scrollbar {
-  width: 8px;
-}
-
-.custom-scrollbar::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.custom-scrollbar::-webkit-scrollbar-thumb {
-  background-color: var(--border-strong);
-  border: 2px solid transparent;
-  background-clip: padding-box;
-  border-radius: 9999px;
-}
-
-.custom-scrollbar::-webkit-scrollbar-thumb:hover {
-  background-color: var(--text-muted);
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 /* Toggle switch */

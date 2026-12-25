@@ -1,0 +1,128 @@
+---
+import '../styles/global.css';
+import { SiteHeader } from '../components/SiteHeader';
+
+interface Props {
+  title: string;
+  description: string;
+  path?: string;
+}
+
+const { title, description, path = '/' } = Astro.props;
+const canonical = `https://dloader.app${path}`;
+const ogImage = 'https://dloader.app/images/og-dloader.png';
+const githubHref = 'https://github.com/hashirsajid58200p/dloader';
+
+const navItems = [
+  { href: '/#features', label: 'Features' },
+  { href: '/#architecture', label: 'Reliability' },
+  { href: '/download', label: 'Download' },
+  { href: '/privacy', label: 'Privacy' },
+  { href: '/#faq', label: 'FAQ' },
+];
+
+const structuredData = {
+  '@context': 'https://schema.org',
+  '@type': 'SoftwareApplication',
+  name: 'Dloader',
+  applicationCategory: 'BrowserApplication',
+  operatingSystem: 'Chrome, Edge, Brave, Firefox 128+',
+  softwareVersion: '0.1.0',
+  offers: {
+    '@type': 'Offer',
+    price: '0',
+    priceCurrency: 'USD',
+  },
+  description,
+  url: 'https://dloader.app/',
+  downloadUrl: 'https://dloader.app/download',
+};
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={canonical} />
+    <link rel="icon" type="image/png" sizes="32x32" href="/images/icon-32.png" />
+    <link rel="icon" type="image/png" sizes="128x128" href="/images/icon-128.png" />
+    <meta name="theme-color" content="#0B1F3A" />
+
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap"
+    />
+
+    {path === '/' ? (
+      <link rel="preload" as="image" href="/images/live/youtube-4k.png" fetchpriority="high" />
+    ) : null}
+
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:image" content={ogImage} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={title} />
+    <meta name="twitter:description" content={description} />
+    <meta name="twitter:image" content={ogImage} />
+
+    <script type="application/ld+json" set:html={JSON.stringify(structuredData)} />
+  </head>
+  <body>
+    <SiteHeader
+      client:load
+      navItems={navItems}
+      currentPath={path}
+      githubHref={githubHref}
+    />
+
+    <main>
+      <slot />
+    </main>
+
+    <footer class="site-footer">
+      <div class="container">
+        <div class="footer-top">
+          <div class="footer-brand-col">
+            <a href="/" class="brand-lockup" style="font-size: 17px;" translate="no">
+              <img src="/images/icon-128.png" alt="" width="28" height="28" />
+              <span>Dloader</span>
+            </a>
+            <p class="footer-tagline">
+              Crash-only Manifest V3 video &amp; audio downloader with OPFS staging, strict IndexedDB journaling, and constant-RAM muxing.
+            </p>
+          </div>
+
+          <div class="footer-cols">
+            <div class="footer-col">
+              <h4>Product</h4>
+              <a href="/download">Download</a>
+              <a href="/#features">Features</a>
+              <a href="/#architecture">Reliability</a>
+              <a href="/privacy">Privacy</a>
+              <a href="/#faq">FAQ</a>
+            </div>
+            <div class="footer-col">
+              <h4>Community</h4>
+              <a href={githubHref} target="_blank" rel="noopener noreferrer">GitHub</a>
+              <a href="https://x.com/hs58200p" target="_blank" rel="noopener noreferrer">X</a>
+              <a href="https://discord.com/users/1348037205976940547" target="_blank" rel="noopener noreferrer">Discord</a>
+              <a href="https://www.patreon.com/c/HashirSajid" target="_blank" rel="noopener noreferrer">Patreon</a>
+            </div>
+          </div>
+        </div>
+
+        <div class="footer-watermark" aria-hidden="true">Dloader</div>
+      </div>
+    </footer>
+  </body>
+</html>

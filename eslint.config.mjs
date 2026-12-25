@@ -5,6 +5,7 @@ export default [
       'dist/**',
       'bench/**',
       'companion/**',
+      'website/**',
       'background.js',
       'content.js',
       'page-hook.js',

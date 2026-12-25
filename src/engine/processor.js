@@ -253,7 +253,10 @@ async function downloadStreamToBlob(url, state, onProgress) {
   state.controllers.add(controller);
 
   try {
-    const resp = await fetch(url, { credentials: 'include', signal: controller.signal });
+    const resp = await fetch(url, {
+      credentials: String(url || '').includes('googlevideo.com') ? 'omit' : 'include',
+      signal: controller.signal
+    });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
 
     const totalBytes = parseInt(resp.headers.get('content-length') || '0', 10) || 0;

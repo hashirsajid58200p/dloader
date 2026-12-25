@@ -40,15 +40,16 @@ export { compareValidators } from '../shared/source-descriptor.js';
  */
 export async function probeValidators(url, headers = {}, signal) {
   const reqHeaders = { ...(headers || {}) };
-  // Prefer a tiny ranged GET so CDNs that ignore HEAD still return validators
+  const creds = String(url || '').includes('googlevideo.com') ? 'omit' : 'include';
+  // Prefer a tiny ranged GET so CDNs that ignore or reject HEAD still return validators
   try {
     const head = await fetch(url, {
       method: 'HEAD',
-      credentials: 'include',
+      credentials: creds,
       headers: reqHeaders,
       signal
     });
-    if (head.status === 403 || head.status === 410) {
+    if (head.status === 410) {
       throw new DloaderError(ERROR_CODES.URL_EXPIRED, `Probe got HTTP ${head.status}`, {
         details: { status: head.status }
       });
@@ -63,7 +64,7 @@ export async function probeValidators(url, headers = {}, signal) {
 
   const getResp = await fetch(url, {
     method: 'GET',
-    credentials: 'include',
+    credentials: creds,
     headers: { ...reqHeaders, Range: 'bytes=0-0' },
     signal
   });

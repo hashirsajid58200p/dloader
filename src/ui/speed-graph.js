@@ -45,7 +45,7 @@ export function createSpeedGraph(opts = {}) {
     ctx.clearRect(0, 0, w, h);
 
     // Track background
-    ctx.fillStyle = getCssVar('--bg', '#141416');
+    ctx.fillStyle = getCssVar('--bg', '#071426');
     ctx.fillRect(0, 0, w, h);
     ctx.strokeStyle = getCssVar('--border', '#2a2a2e');
     ctx.lineWidth = 1 * dpr;
@@ -85,7 +85,7 @@ export function createSpeedGraph(opts = {}) {
     ctx.lineTo(padX + plotW, padY + plotH);
     ctx.lineTo(padX, padY + plotH);
     ctx.closePath();
-    ctx.fillStyle = withAlpha(getCssVar('--accent', '#F05818'), 0.18);
+    ctx.fillStyle = withAlpha(getCssVar('--accent', '#0FA3B1'), 0.2);
     ctx.fill();
 
     // Stroke
@@ -96,7 +96,7 @@ export function createSpeedGraph(opts = {}) {
       if (i === 0) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     }
-    ctx.strokeStyle = getCssVar('--accent', '#F05818');
+    ctx.strokeStyle = getCssVar('--accent', '#0FA3B1');
     ctx.lineWidth = 1.5 * dpr;
     ctx.stroke();
   }

@@ -189,12 +189,12 @@ const INNERTUBE_CLIENTS = [
     headers: {
       'Content-Type': 'application/json',
       'X-YouTube-Client-Name': '28',
-      'X-YouTube-Client-Version': '1.60.19'
+      'X-YouTube-Client-Version': '1.65.10'
     },
     context: {
       client: {
         clientName: 'ANDROID_VR',
-        clientVersion: '1.60.19',
+        clientVersion: '1.65.10',
         deviceMake: 'Oculus',
         deviceModel: 'Quest 3',
         osName: 'Android',
@@ -355,30 +355,9 @@ export async function buildYoutubeMediaFromResponses(videoId, responses, playerJ
 
   const videoByKey = new Map();
 
-  // 1. Progressive formats (direct single-file MP4)
-  for (const f of allProgressive) {
-    const h = f.height || 0;
-    const key = `v_${h}`;
-    videoByKey.set(key, {
-      id: createId('fmt'),
-      url: f.url,
-      audioUrl: null,
-      height: h,
-      width: f.width || 0,
-      bandwidth: f.bitrate || 0,
-      fps: f.fps || 0,
-      codec: parseCodecLabel(f.mimeType),
-      tier: qualityTier(h),
-      label: resolutionToLabel(h, f.width),
-      ext: 'mp4',
-      protocol: 'direct',
-      hasVideo: true,
-      hasAudio: true,
-      sizeBytes: parseInt(f.contentLength || '0', 10) || (duration && f.bitrate ? Math.round((duration * f.bitrate) / 8) : 0)
-    });
-  }
-
-  // 2. Adaptive formats (144p -> 480p -> 720p -> 1080p -> 1440p -> 2160p 4K UHD)
+  // 1. Adaptive formats (144p -> 480p -> 720p -> 1080p -> 1440p -> 2160p 4K UHD)
+  // Preferred over progressive itag 18 because ANDROID_VR/IOS adaptive URLs reliably serve HTTP 206
+  // while progressive itag 18 frequently returns HTTP 403 without a PO token.
   const adaptiveVideos = allAdaptive.filter((f) => (f.mimeType || '').startsWith('video/'));
   for (const f of adaptiveVideos) {
     const h = f.height || 0;
@@ -388,8 +367,7 @@ export async function buildYoutubeMediaFromResponses(videoId, responses, playerJ
     const key = `v_${h}_${fps >= 50 ? '60' : '30'}`;
     const existing = videoByKey.get(key) || (fps < 50 ? videoByKey.get(`v_${h}`) : null);
 
-    // Prefer direct progressive at same height/fps, otherwise prefer MP4 (H.264/AV1) over WebM
-    if (existing && existing.protocol === 'direct') continue;
+    // Prefer MP4 (H.264/AV1) over WebM at same height/fps
     if (existing && existing.ext === 'mp4' && !isMp4) continue;
     if (existing && existing.ext === (isMp4 ? 'mp4' : 'webm') && (existing.bandwidth || 0) >= (f.bitrate || 0)) continue;
 
@@ -413,6 +391,29 @@ export async function buildYoutubeMediaFromResponses(videoId, responses, playerJ
       hasVideo: true,
       hasAudio: true,
       sizeBytes: vBytes + aBytes
+    });
+  }
+
+  // 2. Progressive formats fallback (only when no adaptive format exists for that height)
+  for (const f of allProgressive) {
+    const h = f.height || 0;
+    if (videoByKey.has(`v_${h}_30`) || videoByKey.has(`v_${h}_60`) || videoByKey.has(`v_${h}`)) continue;
+    videoByKey.set(`v_${h}`, {
+      id: createId('fmt'),
+      url: f.url,
+      audioUrl: null,
+      height: h,
+      width: f.width || 0,
+      bandwidth: f.bitrate || 0,
+      fps: f.fps || 0,
+      codec: parseCodecLabel(f.mimeType),
+      tier: qualityTier(h),
+      label: resolutionToLabel(h, f.width),
+      ext: 'mp4',
+      protocol: 'direct',
+      hasVideo: true,
+      hasAudio: true,
+      sizeBytes: parseInt(f.contentLength || '0', 10) || (duration && f.bitrate ? Math.round((duration * f.bitrate) / 8) : 0)
     });
   }
 
@@ -542,7 +543,18 @@ export async function buildYoutubeMediaFromResponses(videoId, responses, playerJ
 export async function fetchFullYoutubeMedia(videoId, pageResponse = null, playerJsUrl = '') {
   if (!videoId) return null;
   const collected = [];
-  if (pageResponse) collected.push(pageResponse);
+  if (pageResponse) {
+    collected.push(pageResponse);
+    // If page-context response already carries direct adaptive URLs (e.g. ANDROID_VR / IOS from page-hook),
+    // build immediately without stalling on Service Worker Innertube fetches.
+    const adapt = pageResponse?.streamingData?.adaptiveFormats || [];
+    const hasDirectVideo = adapt.some((f) => f.url && (f.mimeType || '').startsWith('video/'));
+    const hasDirectAudio = adapt.some((f) => f.url && (f.mimeType || '').startsWith('audio/'));
+    if (hasDirectVideo && hasDirectAudio) {
+      const fast = await buildYoutubeMediaFromResponses(videoId, collected, playerJsUrl);
+      if (fast) return fast;
+    }
+  }
 
   // Query Innertube clients in parallel — sequential 4×7s timeouts left the UI stuck on
   // "Scanning video qualities…" / "No videos detected" on slow Firefox temp-addon loads.
