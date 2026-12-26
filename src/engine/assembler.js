@@ -15,6 +15,7 @@ import {
   EncodedPacketSink,
   EncodedVideoPacketSource,
   Input,
+  MkvOutputFormat,
   Mp4OutputFormat,
   Output,
   StreamTarget,
@@ -22,6 +23,7 @@ import {
 } from 'mediabunny';
 import { ASSEMBLED_OUTPUT_FILENAME } from '../storage/opfs.js';
 import { DloaderError, ERROR_CODES } from '../shared/errors.js';
+import { verifyStagedMediaFile } from './verifier.js';
 
 const CONCAT_SLICE_BYTES = 256 * 1024;
 
@@ -255,13 +257,46 @@ async function remuxSingleTrackToOpfsMp4(opfs, jobId, videoSegments) {
 }
 
 /**
- * Mux separate OPFS video and audio tracks into one MP4 or WebM file directly in OPFS `assembled.out`.
+ * Pick an output container format that cleanly supports BOTH the video and audio codecs.
+ * Avoids codec/container mismatches (e.g. WebM rejects AAC/H.264; falls back to MP4 or MKV).
+ * @param {string} vCodec
+ * @param {string} aCodec
+ * @param {string} preferredExt
+ * @returns {{ format: Mp4OutputFormat | WebMOutputFormat | MkvOutputFormat, ext: 'mp4' | 'webm' | 'mkv' }}
+ */
+function selectCompatibleOutputFormat(vCodec, aCodec, preferredExt) {
+  const webm = new WebMOutputFormat();
+  const mp4 = new Mp4OutputFormat();
+  const mkv = new MkvOutputFormat();
+
+  const webmOk =
+    webm.getSupportedVideoCodecs().includes(/** @type {any} */ (vCodec)) &&
+    webm.getSupportedAudioCodecs().includes(/** @type {any} */ (aCodec));
+  const mp4Ok =
+    mp4.getSupportedVideoCodecs().includes(/** @type {any} */ (vCodec)) &&
+    mp4.getSupportedAudioCodecs().includes(/** @type {any} */ (aCodec));
+
+  if (preferredExt === 'webm' && webmOk) {
+    return { format: webm, ext: 'webm' };
+  }
+  if (mp4Ok) {
+    return { format: mp4, ext: 'mp4' };
+  }
+  if (webmOk) {
+    return { format: webm, ext: 'webm' };
+  }
+  return { format: mkv, ext: 'mkv' };
+}
+
+/**
+ * Mux separate OPFS video and audio tracks into one MP4, WebM, or MKV file directly in OPFS `assembled.out`,
+ * normalizing A/V start offsets and timestamp discontinuities so playback stays in sync.
  * @param {import('../storage/opfs.js').OpfsStagingStore} opfs
  * @param {string} jobId
  * @param {SegmentFileRef[]} videoSegments
  * @param {SegmentFileRef[]} audioSegments
  * @param {string} preferredExt
- * @returns {Promise<{ sizeBytes: number, ext: string }>}
+ * @returns {Promise<{ sizeBytes: number, ext: 'mp4' | 'webm' | 'mkv' }>}
  */
 async function muxDualTracksToOpfs(opfs, jobId, videoSegments, audioSegments, preferredExt) {
   const vSource = createOpfsTrackSource(opfs, jobId, videoSegments);
@@ -277,9 +312,9 @@ async function muxDualTracksToOpfs(opfs, jobId, videoSegments, audioSegments, pr
       throw new Error('Could not locate primary video and audio tracks for muxing');
     }
 
-    const useWebm = preferredExt === 'webm' || vTrack.codec === 'vp8' || vTrack.codec === 'vp9';
+    const { format, ext } = selectCompatibleOutputFormat(vTrack.codec, aTrack.codec, preferredExt);
     const output = new Output({
-      format: useWebm ? new WebMOutputFormat() : new Mp4OutputFormat(),
+      format,
       target: opfsTarget.target
     });
 
@@ -289,18 +324,81 @@ async function muxDualTracksToOpfs(opfs, jobId, videoSegments, audioSegments, pr
     output.addAudioTrack(aPacketSource);
     await output.start();
 
-    const vConfig = await vTrack.getDecoderConfig();
-    const aConfig = await aTrack.getDecoderConfig();
+    const [vConfig, aConfig] = await Promise.all([
+      vTrack.getDecoderConfig(),
+      aTrack.getDecoderConfig()
+    ]);
+
+    // Inspect initial timestamps on both tracks so independent PTS offsets (e.g. video starting
+    // at +10s while audio starts at 0s, or shared broadcast PTS offsets) are normalized cleanly.
+    const vProbeSink = new EncodedPacketSink(vTrack);
+    const aProbeSink = new EncodedPacketSink(aTrack);
+    const [vFirstPkt, aFirstPkt] = await Promise.all([
+      vProbeSink.getFirstPacket().catch(() => null),
+      aProbeSink.getFirstPacket().catch(() => null)
+    ]);
+    const vFirstTs = Number.isFinite(vFirstPkt?.timestamp) ? /** @type {number} */ (vFirstPkt?.timestamp) : 0;
+    const aFirstTs = Number.isFinite(aFirstPkt?.timestamp) ? /** @type {number} */ (aFirstPkt?.timestamp) : 0;
+
+    let vBaseOffset = 0;
+    let aBaseOffset = 0;
+    if (Math.abs(vFirstTs - aFirstTs) > 0.5) {
+      // Independent track start offsets (e.g. fMP4 tfdt mismatch): align both to 0s
+      vBaseOffset = vFirstTs;
+      aBaseOffset = aFirstTs;
+    } else if (Math.min(vFirstTs, aFirstTs) > 0.5) {
+      // Shared broadcast PTS offset: rebase both together while preserving exact relative sync
+      const sharedBase = Math.min(vFirstTs, aFirstTs);
+      vBaseOffset = sharedBase;
+      aBaseOffset = sharedBase;
+    }
 
     /**
      * @param {any} track
      * @param {any} packetSource
      * @param {any} decoderConfig
+     * @param {number} baseOffset
+     * @param {boolean} isVideo
      */
-    async function pipeTrack(track, packetSource, decoderConfig) {
+    async function pipeTrack(track, packetSource, decoderConfig, baseOffset, isVideo) {
       const sink = new EncodedPacketSink(track);
+      const defaultDur = isVideo ? (1 / 30) : (1024 / 48000);
       let first = true;
-      for await (const packet of sink.packets()) {
+      let gapShift = 0;
+      let lastEndTs = 0;
+      let hasLast = false;
+
+      for await (const rawPacket of sink.packets()) {
+        let packet = rawPacket;
+        if (Number.isFinite(rawPacket.timestamp)) {
+          let adjustedTs = rawPacket.timestamp - baseOffset - gapShift;
+
+          if (hasLast) {
+            // Detect large forward timestamp discontinuity (> 2s) or backward reset (> 0.5s, or any backward on audio)
+            const forwardGap = adjustedTs - lastEndTs;
+            const backwardJump = lastEndTs - adjustedTs;
+            const backwardThreshold = isVideo ? 0.5 : 0.05;
+            if (forwardGap > 2.0) {
+              gapShift += forwardGap;
+              adjustedTs = lastEndTs;
+            } else if (backwardJump > backwardThreshold) {
+              gapShift -= backwardJump;
+              adjustedTs = lastEndTs;
+            }
+          }
+
+          if (adjustedTs < 0) adjustedTs = 0;
+          const dur = Number.isFinite(rawPacket.duration) && rawPacket.duration > 0 ? rawPacket.duration : defaultDur;
+          if (!hasLast || adjustedTs + dur > lastEndTs) {
+            lastEndTs = adjustedTs + dur;
+            hasLast = true;
+          }
+
+          if (Math.abs(adjustedTs - rawPacket.timestamp) > 1e-6 && typeof rawPacket.clone === 'function') {
+            packet = rawPacket.clone({ timestamp: adjustedTs });
+          }
+        }
+
         if (first && decoderConfig) {
           await packetSource.add(packet, { decoderConfig });
           first = false;
@@ -311,15 +409,15 @@ async function muxDualTracksToOpfs(opfs, jobId, videoSegments, audioSegments, pr
     }
 
     await Promise.all([
-      pipeTrack(vTrack, vPacketSource, vConfig),
-      pipeTrack(aTrack, aPacketSource, aConfig)
+      pipeTrack(vTrack, vPacketSource, vConfig, vBaseOffset, true),
+      pipeTrack(aTrack, aPacketSource, aConfig, aBaseOffset, false)
     ]);
 
     await output.finalize();
     opfsTarget.ensureClosed();
     const sizeBytes = opfsTarget.getBytesWritten();
     if (sizeBytes <= 0) throw new Error('Empty muxed output');
-    return { sizeBytes, ext: useWebm ? 'webm' : 'mp4' };
+    return { sizeBytes, ext };
   } catch (err) {
     opfsTarget.ensureClosed();
     throw err;
@@ -352,12 +450,17 @@ function replaceExt(filename, newExt) {
 }
 
 /**
- * Assemble verified OPFS segment files into `assembled.out` in constant RAM:
- *  - Single-track fMP4: streaming OPFS concatenation (exact bytes, zero re-mux overhead).
- *  - Single-track MPEG-TS: streaming MediaBunny MP4 remux; falls back cleanly to streaming `.ts`
- *    concatenation with a visible `fallbackWarning` if the codec cannot be remuxed.
- *  - Dual-track (video + audio): streaming MediaBunny MP4/WebM mux; falls back cleanly to streaming
- *    video-track concatenation with a visible `fallbackWarning` if muxing fails.
+ * Assemble verified OPFS segment files into `assembled.out` in constant RAM and verify the
+ * assembled output before returning.
+ *
+ * Guarantees (Phase 1 — zero silent corruption):
+ *  - Dual-track (video + audio): muxes both tracks into a compatible container (MP4/WebM/MKV)
+ *    with A/V timestamp normalization. NEVER silently drops the audio track on mux failure.
+ *  - Single-track fMP4 / audio-only: streaming OPFS concatenation.
+ *  - Single-track MPEG-TS: streaming MediaBunny MP4 remux; falls back to `.ts` only if the
+ *    resulting `.ts` passes media verification (or when `verifyMedia: false` in synthetic tests).
+ *  - When `verifyMedia !== false`, runs `verifyStagedMediaFile()` to verify non-zero size,
+ *    container integrity, expected audio/video tracks, duration vs manifest, and start/end packets.
  *
  * @param {{
  *   opfs: import('../storage/opfs.js').OpfsStagingStore,
@@ -367,7 +470,11 @@ function replaceExt(filename, newExt) {
  *   audioSegments?: SegmentFileRef[],
  *   isFmp4?: boolean,
  *   preferredExt?: string,
- *   workerUrl?: string
+ *   workerUrl?: string,
+ *   verifyMedia?: boolean,
+ *   expectedVideo?: boolean,
+ *   expectedAudio?: boolean,
+ *   expectedDurationSec?: number | null
  * }} opts
  * @returns {Promise<{
  *   outputFileName: string,
@@ -386,7 +493,11 @@ export async function assembleSegmentJob(opts) {
     audioSegments = [],
     isFmp4 = false,
     preferredExt = 'mp4',
-    workerUrl = ''
+    workerUrl = '',
+    verifyMedia = true,
+    expectedVideo,
+    expectedAudio,
+    expectedDurationSec = null
   } = opts;
 
   if (workerUrl) {
@@ -395,38 +506,69 @@ export async function assembleSegmentJob(opts) {
 
   const hasVideo = videoSegments.length > 0;
   const hasAudio = audioSegments.length > 0;
+  const expectVideo = expectedVideo !== undefined ? expectedVideo : hasVideo;
+  const expectAudio = expectedAudio !== undefined ? expectedAudio : hasAudio;
 
   if (!hasVideo && !hasAudio) {
     throw new DloaderError(ERROR_CODES.STORAGE_CORRUPT, 'No verified segments available to assemble');
   }
 
+  /**
+   * @param {{ outputFileName: string, finalFilename: string, sizeBytes: number, remuxed: boolean, fallbackWarning: string }} result
+   */
+  const finalizeWithVerify = async (result) => {
+    if (verifyMedia) {
+      await verifyStagedMediaFile({
+        opfs,
+        jobId,
+        fileName: result.outputFileName,
+        displayFilename: result.finalFilename,
+        expectedSizeBytes: result.sizeBytes,
+        expectedVideo: expectVideo,
+        expectedAudio: expectAudio,
+        expectedDurationSec,
+        requireMediaParse: true
+      });
+    }
+    return result;
+  };
+
   // Audio-only segmented stream (e.g., HLS audio-only or DASH audio-only)
   if (!hasVideo && hasAudio) {
     const sizeBytes = await concatenateSegmentsToOpfs(opfs, jobId, audioSegments, ASSEMBLED_OUTPUT_FILENAME);
-    return {
+    return await finalizeWithVerify({
       outputFileName: ASSEMBLED_OUTPUT_FILENAME,
       finalFilename: filename,
       sizeBytes,
       remuxed: false,
       fallbackWarning: ''
-    };
+    });
   }
 
-  // Dual-track (video + audio)
+  // Dual-track (video + audio) — NEVER silently drop audio on failure!
   if (hasVideo && hasAudio) {
     try {
       const merged = await muxDualTracksToOpfs(opfs, jobId, videoSegments, audioSegments, preferredExt);
-      const finalFilename = merged.ext === 'webm' && /\.mp4$/i.test(filename)
-        ? replaceExt(filename, 'webm')
-        : filename;
-      return {
+      const currentExt = (/\.([a-z0-9]{2,5})$/i.exec(filename)?.[1] || '').toLowerCase();
+      const finalFilename = currentExt !== merged.ext ? replaceExt(filename, merged.ext) : filename;
+      return await finalizeWithVerify({
         outputFileName: ASSEMBLED_OUTPUT_FILENAME,
         finalFilename,
         sizeBytes: merged.sizeBytes,
         remuxed: true,
         fallbackWarning: ''
-      };
+      });
     } catch (muxErr) {
+      if (verifyMedia) {
+        if (muxErr instanceof DloaderError) throw muxErr;
+        const reason = muxErr instanceof Error ? muxErr.message : String(muxErr);
+        throw new DloaderError(
+          ERROR_CODES.STORAGE_CORRUPT,
+          `Audio/video muxing failed (refusing to deliver silent or broken file): ${reason}`,
+          { cause: muxErr }
+        );
+      }
+      // Synthetic non-media transport test mode (`verifyMedia: false` only)
       const sizeBytes = await concatenateSegmentsToOpfs(opfs, jobId, videoSegments, ASSEMBLED_OUTPUT_FILENAME);
       const fallbackFilename = isFmp4 ? filename : replaceExt(filename, 'ts');
       const reason = muxErr instanceof Error ? muxErr.message : String(muxErr);
@@ -443,34 +585,34 @@ export async function assembleSegmentJob(opts) {
   // Single-track fMP4 (HLS EXT-X-MAP or single-track DASH fMP4)
   if (isFmp4) {
     const sizeBytes = await concatenateSegmentsToOpfs(opfs, jobId, videoSegments, ASSEMBLED_OUTPUT_FILENAME);
-    return {
+    return await finalizeWithVerify({
       outputFileName: ASSEMBLED_OUTPUT_FILENAME,
       finalFilename: filename,
       sizeBytes,
       remuxed: false,
       fallbackWarning: ''
-    };
+    });
   }
 
-  // Single-track MPEG-TS -> try streaming MediaBunny MP4 remux, fallback to raw .ts
+  // Single-track MPEG-TS -> try streaming MediaBunny MP4 remux, fallback to raw .ts only if verified
   try {
     const sizeBytes = await remuxSingleTrackToOpfsMp4(opfs, jobId, videoSegments);
-    return {
+    return await finalizeWithVerify({
       outputFileName: ASSEMBLED_OUTPUT_FILENAME,
       finalFilename: filename,
       sizeBytes,
       remuxed: true,
       fallbackWarning: ''
-    };
+    });
   } catch (remuxErr) {
     const sizeBytes = await concatenateSegmentsToOpfs(opfs, jobId, videoSegments, ASSEMBLED_OUTPUT_FILENAME);
     const reason = remuxErr instanceof Error ? remuxErr.message : String(remuxErr);
-    return {
+    return await finalizeWithVerify({
       outputFileName: ASSEMBLED_OUTPUT_FILENAME,
       finalFilename: replaceExt(filename, 'ts'),
       sizeBytes,
       remuxed: false,
       fallbackWarning: `MP4 remux unavailable (${reason}); saved raw .ts stream cleanly.`
-    };
+    });
   }
 }

@@ -560,6 +560,13 @@ async function detectIncognitoContext() {
 }
 
 async function startDownloadJob({ media, format, tabId = null }) {
+  if (media?.isDrm || format?.isDrm) {
+    return {
+      success: false,
+      errorCode: 'drm_protected',
+      error: `DRM-protected stream (${media?.drmReason || 'EME/DRM'}) — Dloader does not bypass DRM.`
+    };
+  }
   const settings = await getSettings();
   const companionEnabled = Boolean(settings.companion_enabled);
   const nativeStatus = companionEnabled

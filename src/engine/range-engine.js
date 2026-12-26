@@ -19,6 +19,8 @@ import { buildRangeChunkTable, DurableJobStore } from '../storage/durable-store.
 import { RANGE_PAYLOAD_FILENAME } from '../storage/opfs.js';
 import { consumeDualLimits, SpeedMeter, TokenBucketLimiter } from './rate-limiter.js';
 import { assertTransition, JOB_STATES, stateToLegacyStatus } from './state-machine.js';
+import { assertMediaContentType, assertNotErrorPayloadBytes } from './media-guard.js';
+import { verifyStagedMediaFile } from './verifier.js';
 
 const MB = 1024 * 1024;
 
@@ -165,7 +167,8 @@ export class RangeDownloadEngine {
    *   globalLimiter?: TokenBucketLimiter,
    *   stallTimeoutMs?: number,
    *   networkProbeIntervalMs?: number,
-   *   maxChunkRetries?: number
+   *   maxChunkRetries?: number,
+   *   verifyMedia?: boolean
    * }} [opts]
    */
   constructor(opts = {}) {
@@ -175,6 +178,7 @@ export class RangeDownloadEngine {
     this._stallTimeoutMs = opts.stallTimeoutMs ?? 6000;
     this._networkProbeIntervalMs = opts.networkProbeIntervalMs ?? 1200;
     this._maxChunkRetries = opts.maxChunkRetries ?? 6;
+    this._verifyMedia = opts.verifyMedia !== false;
 
     /**
      * Active in-memory run handles (crash-only: losing this map is equivalent to pausing!).
@@ -390,6 +394,7 @@ export class RangeDownloadEngine {
         const etag = (headResp.headers.get('etag') || '').trim();
         const lastModified = (headResp.headers.get('last-modified') || '').trim();
         const contentType = (headResp.headers.get('content-type') || '').trim();
+        assertMediaContentType(contentType, 'Probe (HEAD)');
         const parsedDigest = parseServerDigestHeader(headResp.headers);
         const digestHeader = parsedDigest ? JSON.stringify(parsedDigest) : '';
 
@@ -421,9 +426,15 @@ export class RangeDownloadEngine {
           continue;
         }
 
+        if (!getResp.ok && getResp.status !== 206) {
+          await getResp.body?.cancel().catch(() => {});
+          throw new DloaderError(ERROR_CODES.HTTP_ERROR, `Probe failed with HTTP ${getResp.status}`);
+        }
+
         const etag = (getResp.headers.get('etag') || '').trim();
         const lastModified = (getResp.headers.get('last-modified') || '').trim();
         const contentType = (getResp.headers.get('content-type') || '').trim();
+        assertMediaContentType(contentType, 'Probe (GET)');
         const parsedDigest = parseServerDigestHeader(getResp.headers);
         const digestHeader = parsedDigest ? JSON.stringify(parsedDigest) : '';
 
@@ -647,6 +658,8 @@ export class RangeDownloadEngine {
         });
       }
 
+      assertMediaContentType(resp.headers.get('content-type'), `Chunk ${chunk.index}`);
+
       if (etagChanged || lastModChanged) {
         await resp.body?.cancel().catch(() => {});
         throw new DloaderError(ERROR_CODES.VALIDATOR_CHANGED, 'Server ETag changed mid-download');
@@ -715,6 +728,10 @@ export class RangeDownloadEngine {
         );
       }
 
+      if (chunk.index === 0) {
+        assertNotErrorPayloadBytes(out, 'Chunk 0');
+      }
+
       return out;
     } catch (err) {
       if (stalled && !parentSignal.aborted) {
@@ -777,8 +794,13 @@ export class RangeDownloadEngine {
         throw new DloaderError(ERROR_CODES.HTTP_ERROR, `HTTP ${resp.status} on non-resumable stream`);
       }
 
+      assertMediaContentType(resp.headers.get('content-type'), 'Stream');
+
       const clRaw = resp.headers.get('content-length');
       const expectedLen = clRaw && /^\d+$/.test(clRaw.trim()) ? Number(clRaw.trim()) : rec.totalSize;
+      if (expectedLen != null && expectedLen > 0) {
+        await this.store.opfs.checkAvailableSpace(expectedLen * 2, { label: rec.filename });
+      }
 
       // Ensure payload.bin exists and starts at 0
       const handle = await this.store.opfs.openRangeHandle(rec.id, { totalSize: expectedLen });
@@ -788,6 +810,8 @@ export class RangeDownloadEngine {
       const reader = resp.body?.getReader();
       if (!reader) {
         const all = new Uint8Array(await resp.arrayBuffer());
+        assertNotErrorPayloadBytes(all, 'Stream');
+        await this.store.opfs.checkAvailableSpace(all.byteLength * 2, { label: rec.filename });
         await this.store.opfs.writeRangeChunk(rec.id, 0, all, { totalSize: all.byteLength });
         hasher.update(all);
         writtenOffset = all.byteLength;
@@ -795,10 +819,21 @@ export class RangeDownloadEngine {
         // Accumulate into bounded 512 KB flush buffer so OPFS writes stay fast and RAM stays O(1)
         const flushBuf = new Uint8Array(512 * 1024);
         let bufUsed = 0;
+        let lastQuotaCheckOffset = 0;
 
         const flushSlice = async () => {
           if (bufUsed === 0) return;
           const slice = flushBuf.subarray(0, bufUsed);
+          if (writtenOffset === 0) {
+            assertNotErrorPayloadBytes(slice, 'Stream');
+          }
+          if (writtenOffset - lastQuotaCheckOffset >= 4 * 1024 * 1024) {
+            lastQuotaCheckOffset = writtenOffset;
+            const remaining = expectedLen != null && expectedLen > writtenOffset
+              ? (expectedLen - writtenOffset) + expectedLen
+              : bufUsed * 2;
+            await this.store.opfs.checkAvailableSpace(remaining, { label: rec.filename });
+          }
           await this.store.opfs.writeRangeChunk(rec.id, writtenOffset, slice);
           hasher.update(slice);
           writtenOffset += bufUsed;
@@ -834,6 +869,9 @@ export class RangeDownloadEngine {
         await flushSlice();
       }
 
+      if (writtenOffset === 0) {
+        throw new DloaderError(ERROR_CODES.HTTP_ERROR, 'Server returned empty 0-byte media stream');
+      }
       if (expectedLen != null && expectedLen > 0 && writtenOffset !== expectedLen) {
         throw new DloaderError(
           ERROR_CODES.HTTP_ERROR,
@@ -975,6 +1013,11 @@ export class RangeDownloadEngine {
       const host = spec.host || (() => { try { return new URL(spec.url).hostname; } catch { return ''; } })();
       const profile = resolveHostProfile(probe.totalSize || 0, host, spec.chunkSize || 0);
       const connections = Math.max(1, Math.min(profile.maxConnections, spec.connections || 4));
+
+      // Check free space BEFORE starting (staging in OPFS + final browser Downloads copy)
+      if (probe.totalSize != null && probe.totalSize > 0) {
+        await this.store.opfs.checkAvailableSpace(probe.totalSize * 2, { label: spec.filename });
+      }
 
       const existing = await this.store.loadOrRecoverJob(spec.jobId);
       if (existing.record) {
@@ -1210,11 +1253,25 @@ export class RangeDownloadEngine {
         );
       }
 
+      // Post-download media verification (size, non-HTML payload, container/tracks/decode endpoints)
+      await verifyStagedMediaFile({
+        opfs: this.store.opfs,
+        jobId,
+        fileName: RANGE_PAYLOAD_FILENAME,
+        displayFilename: rec.filename,
+        expectedSizeBytes: rec.totalSize,
+        requireMediaParse: false
+      }).catch((err) => {
+        if (this._verifyMedia) throw err;
+      });
+
       // Handoff to browser download manager via zero-RAM disk-backed OPFS File
+      const stagedFile = await this.store.opfs.getStagedFile(jobId, RANGE_PAYLOAD_FILENAME);
+      await this.store.opfs.checkAvailableSpace(stagedFile.size, { label: `final copy of ${rec.filename}` });
+
       rec = await this._transitionState(jobId, JOB_STATES.HANDOFF);
       this._emitSnapshot(rec, callbacks);
 
-      const stagedFile = await this.store.opfs.getStagedFile(jobId, RANGE_PAYLOAD_FILENAME);
       await callbacks.onReadyForHandoff(jobId, {
         file: stagedFile,
         filename: rec.filename,
@@ -1283,6 +1340,12 @@ export class RangeDownloadEngine {
           try {
             const bytes = await this._fetchChunkBytes(latest, chunk, poolAc.signal, callbacks);
             if (poolAc.signal.aborted) return;
+            if (chunkIdx % 4 === 0) {
+              const remainingBytes = latest.chunks
+                .filter((c) => c.state !== 'done')
+                .reduce((acc, c) => acc + c.length, 0);
+              await this.store.opfs.checkAvailableSpace(remainingBytes + (latest.totalSize || 0), { label: latest.filename });
+            }
             const committed = await this.store.commitChunk(jobId, chunkIdx, bytes);
             this._emitSnapshot(committed, callbacks);
             break;

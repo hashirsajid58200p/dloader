@@ -264,6 +264,7 @@ export function mergeMediaList(items, enriched) {
       duration: enriched.duration || prev.duration,
       protocol: bestProtocol,
       isDrm: prev.isDrm || enriched.isDrm,
+      drmReason: prev.drmReason || enriched.drmReason || '',
       headers: { ...prev.headers, ...enriched.headers },
       formats: sortedFormats,
       subtitles: mergedSubs,
@@ -306,6 +307,7 @@ export async function upsertTabMedia(tabId, incoming) {
       duration: incoming.duration || meta.duration || 0,
       protocol: incoming.protocol || 'direct',
       isDrm: Boolean(incoming.isDrm || meta.isDrm),
+      drmReason: incoming.drmReason || meta.drmReason || '',
       headers: incoming.headers || {},
       formats: Array.isArray(incoming.formats) ? incoming.formats : [],
       subtitles: Array.isArray(incoming.subtitles) ? incoming.subtitles : (meta.subtitles || []),
@@ -524,6 +526,18 @@ async function processDetectedResponse(details) {
     if (!manifestText || !manifestText.includes('#EXTM3U')) return;
 
     const parsed = parseHlsManifest(manifestText, url);
+    if (parsed.drmProtected) {
+      await upsertTabMedia(tabId, {
+        dedupKey: normalizeDedupKey(url, 'hls_drm'),
+        sourceUrl: url,
+        protocol: 'hls',
+        isDrm: true,
+        drmReason: parsed.drmSystems?.join(', ') || 'DRM protected',
+        headers,
+        formats: []
+      });
+      return;
+    }
     if (parsed.isMaster && parsed.variants.length > 0) {
       const formats = [
         ...parsed.variants.map((v) => ({
@@ -539,6 +553,7 @@ async function processDetectedResponse(details) {
         dedupKey: normalizeDedupKey(url, 'hls_master'),
         sourceUrl: url,
         protocol: 'hls',
+        isDrm: false,
         headers,
         formats,
         subtitles: parsed.subtitles
@@ -556,6 +571,7 @@ async function processDetectedResponse(details) {
         dedupKey: normalizeDedupKey(url, 'hls_media'),
         sourceUrl: url,
         protocol: 'hls',
+        isDrm: false,
         duration: parsed.duration || 0,
         headers,
         formats: [{
@@ -585,11 +601,25 @@ async function processDetectedResponse(details) {
     if (!xmlText || !xmlText.includes('<MPD')) return;
 
     const parsed = parseDashManifest(xmlText, url);
+    if (parsed.drmProtected) {
+      await upsertTabMedia(tabId, {
+        dedupKey: normalizeDedupKey(url, 'dash'),
+        sourceUrl: url,
+        protocol: 'dash',
+        isDrm: true,
+        drmReason: parsed.drmSystems?.join(', ') || 'DRM protected',
+        duration: parsed.duration || 0,
+        headers,
+        formats: []
+      });
+      return;
+    }
     if (parsed.formats.length > 0) {
       await upsertTabMedia(tabId, {
         dedupKey: normalizeDedupKey(url, 'dash'),
         sourceUrl: url,
         protocol: 'dash',
+        isDrm: false,
         duration: parsed.duration || 0,
         headers,
         formats: parsed.formats.map((f) => ({ id: createId('fmt'), ...f }))

@@ -186,6 +186,7 @@ describe('Phase 3 RangeDownloadEngine integration against real testserver', () =
       durableStore: store,
       stallTimeoutMs: 700,
       networkProbeIntervalMs: 150,
+      verifyMedia: false,
       ...extra
     });
     return { store, engine };

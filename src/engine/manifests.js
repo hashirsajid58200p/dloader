@@ -249,6 +249,8 @@ export function parseHlsManifest(text, baseUrl) {
     /** @type {HlsVariantSpec[]} */
     const variants = [];
 
+    // Pass 1: collect all #EXT-X-MEDIA audio/subtitle groups first so #EXT-X-STREAM-INF
+    // lines that appear earlier in the manifest (valid RFC 8216, e.g. Apple fMP4) still resolve audio.
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
       if (line.startsWith('#EXT-X-MEDIA:')) {
@@ -272,7 +274,13 @@ export function parseHlsManifest(text, baseUrl) {
             lang: attrs.LANGUAGE || ''
           });
         }
-      } else if (line.startsWith('#EXT-X-STREAM-INF:')) {
+      }
+    }
+
+    // Pass 2: parse all #EXT-X-STREAM-INF variants against the complete audioGroups map
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (line.startsWith('#EXT-X-STREAM-INF:')) {
         const attrs = parseHlsAttributes(line.slice('#EXT-X-STREAM-INF:'.length));
         let nextUri = '';
         for (let j = i + 1; j < lines.length; j++) {
@@ -314,34 +322,57 @@ export function parseHlsManifest(text, baseUrl) {
       }
     }
 
+    /**
+     * Prefer browser/MP4-friendly audio codecs (AAC/Opus) over Dolby (AC-3/EC-3/AC-4) when
+     * multiple variants exist at the same height (e.g. Apple BipBop aud1/aud2/aud3).
+     * @param {string} codecs
+     */
+    const audioCodecScore = (codecs) => {
+      const low = String(codecs || '').toLowerCase();
+      if (low.includes('mp4a') || low.includes('opus')) return 2;
+      if (low.includes('ac-3') || low.includes('ec-3') || low.includes('ac-4') || low.includes('dtsc')) return 0;
+      return 1;
+    };
+
     /** @type {Map<string, HlsVariantSpec>} */
     const dedup = new Map();
     for (const v of variants) {
       const key = v.height ? `${v.height}p` : `${v.bandwidth}`;
       const prev = dedup.get(key);
-      if (!prev || v.bandwidth > prev.bandwidth) {
+      if (!prev) {
         dedup.set(key, v);
+      } else {
+        const curScore = audioCodecScore(v.codecs);
+        const prevScore = audioCodecScore(prev.codecs);
+        if (curScore > prevScore || (curScore === prevScore && v.bandwidth > prev.bandwidth)) {
+          dedup.set(key, v);
+        }
       }
     }
 
-    const sorted = Array.from(dedup.values()).sort(
-      (a, b) => qualityRank(b.height, b.bandwidth, true) - qualityRank(a.height, a.bandwidth, true)
-    );
+    const drmProtected = drmSystems.size > 0;
+    const sorted = drmProtected
+      ? []
+      : Array.from(dedup.values()).sort(
+          (a, b) => qualityRank(b.height, b.bandwidth, true) - qualityRank(a.height, a.bandwidth, true)
+        );
 
     /** @type {Array<{ url: string, label: string, ext: string, protocol: string, hasVideo: boolean, hasAudio: boolean, bandwidth: number }>} */
     const audioTracks = [];
-    for (const list of audioGroups.values()) {
-      for (const a of list) {
-        if (!audioTracks.some((x) => x.url === a.url)) {
-          audioTracks.push({
-            url: a.url,
-            label: `Audio (${a.name})`,
-            ext: 'm4a',
-            protocol: 'hls',
-            hasVideo: false,
-            hasAudio: true,
-            bandwidth: 128000
-          });
+    if (!drmProtected) {
+      for (const list of audioGroups.values()) {
+        for (const a of list) {
+          if (!audioTracks.some((x) => x.url === a.url)) {
+            audioTracks.push({
+              url: a.url,
+              label: `Audio (${a.name})`,
+              ext: 'm4a',
+              protocol: 'hls',
+              hasVideo: false,
+              hasAudio: true,
+              bandwidth: 128000
+            });
+          }
         }
       }
     }
@@ -351,7 +382,7 @@ export function parseHlsManifest(text, baseUrl) {
       variants: sorted,
       audioTracks,
       subtitles,
-      drmProtected: drmSystems.size > 0,
+      drmProtected,
       drmSystems: Array.from(drmSystems),
       // Keep media fields present with safe defaults for uniform typing
       duration: 0,
@@ -903,7 +934,11 @@ export function parseDashManifest(xmlText, baseUrl) {
           const durTicks = Number.parseInt(getXmlAttr(listNode?.attrs || '', 'duration') || '0', 10) || 0;
           const segDurSec = durTicks > 0 ? durTicks / timescale : 0;
 
-          const initMatch = /<Initialization\b([^>]*?)\/?>/i.exec(listNode?.body || '');
+          const initMatch =
+            /<Initialization\b([^>]*?)\/?>/i.exec(listNode?.body || '') ||
+            /<Initialization\b([^>]*?)\/?>/i.exec(adaptList?.body || '') ||
+            /<Initialization\b([^>]*?)\/?>/i.exec(repSegBase?.body || '') ||
+            /<Initialization\b([^>]*?)\/?>/i.exec(adaptSegBase?.body || '');
           if (initMatch) {
             const initSrc = getXmlAttr(initMatch[1], 'sourceURL');
             const initRange = parseDashByteRange(getXmlAttr(initMatch[1], 'range'));
@@ -1085,14 +1120,15 @@ export function parseDashManifest(xmlText, baseUrl) {
     });
   }
 
+  const drmProtected = drmSystems.size > 0;
   return {
     duration: totalDuration,
     isLive,
-    drmProtected: drmSystems.size > 0,
+    drmProtected,
     drmSystems: Array.from(drmSystems),
     periodCount: periods.length,
     videoTracks,
     audioTracks,
-    formats
+    formats: drmProtected ? [] : formats
   };
 }

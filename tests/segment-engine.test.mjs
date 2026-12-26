@@ -154,6 +154,7 @@ function makeEngine(dbName, opts = {}) {
     durableStore: store,
     stallTimeoutMs: opts.stallTimeoutMs || 900,
     networkPollMs: opts.networkPollMs || 150,
+    verifyMedia: opts.verifyMedia ?? false,
     fetchFn: opts.fetchFn
   });
   return { store, engine, opfs };

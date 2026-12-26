@@ -81,7 +81,10 @@ export function parseSegmentFilename(name) {
 
 export class OpfsStagingStore {
   /**
-   * @param {{ getRootDir?: () => Promise<DirHandleLike> }} [opts]
+   * @param {{
+   *   getRootDir?: () => Promise<DirHandleLike>,
+   *   estimateStorage?: () => Promise<{ quota?: number, usage?: number }>
+   * }} [opts]
    */
   constructor(opts = {}) {
     /** @type {() => Promise<DirHandleLike>} */
@@ -91,8 +94,57 @@ export class OpfsStagingStore {
       }
       return /** @type {any} */ (await navigator.storage.getDirectory());
     });
+    /** @type {(() => Promise<{ quota?: number, usage?: number }>) | null} */
+    this._estimateStorage = opts.estimateStorage || (
+      typeof navigator !== 'undefined' && typeof navigator.storage?.estimate === 'function'
+        ? () => navigator.storage.estimate()
+        : null
+    );
     /** @type {Map<string, SyncAccessHandleLike>} */
     this._openRangeHandles = new Map();
+  }
+
+  /**
+   * Check whether enough free storage quota is available before starting, while writing,
+   * or before creating the final assembled/handoff copy.
+   * Throws typed `DISK_FULL` when available space is below `requiredBytes + safetyMarginBytes`.
+   * @param {number} requiredBytes
+   * @param {{ safetyMarginBytes?: number, label?: string }} [opts]
+   * @returns {Promise<{ ok: true, availableBytes: number | null, quotaBytes: number | null }>}
+   */
+  async checkAvailableSpace(requiredBytes, opts = {}) {
+    if (!this._estimateStorage) {
+      return { ok: true, availableBytes: null, quotaBytes: null };
+    }
+    const need = Math.max(0, Number(requiredBytes) || 0);
+    const margin = Math.max(0, Number(opts.safetyMarginBytes) || 0);
+    const label = opts.label || 'download';
+
+    let est;
+    try {
+      est = await this._estimateStorage();
+    } catch {
+      return { ok: true, availableBytes: null, quotaBytes: null };
+    }
+    if (!est || !Number.isFinite(est.quota) || (est.quota || 0) <= 0) {
+      return { ok: true, availableBytes: null, quotaBytes: null };
+    }
+
+    const quota = Number(est.quota);
+    const usage = Math.max(0, Number(est.usage) || 0);
+    const available = Math.max(0, quota - usage);
+    const totalNeeded = need + margin;
+
+    if (totalNeeded > 0 && available < totalNeeded) {
+      const fmtMb = (b) => `${(b / (1024 * 1024)).toFixed(1)} MB`;
+      throw new DloaderError(
+        ERROR_CODES.DISK_FULL,
+        `Not enough free disk space for ${label}: need ${fmtMb(totalNeeded)}, only ${fmtMb(available)} available`,
+        { details: { requiredBytes: totalNeeded, availableBytes: available, quotaBytes: quota } }
+      );
+    }
+
+    return { ok: true, availableBytes: available, quotaBytes: quota };
   }
 
   /**

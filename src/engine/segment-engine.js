@@ -19,6 +19,7 @@ import { DurableJobStore } from '../storage/durable-store.js';
 import { ASSEMBLED_OUTPUT_FILENAME, segmentFilename } from '../storage/opfs.js';
 import { assembleSegmentJob } from './assembler.js';
 import { assertNotDrm, parseDashManifest, parseHlsManifest } from './manifests.js';
+import { assertMediaContentType, assertNotErrorPayloadBytes, parseContentRangeStrict } from './media-guard.js';
 import { SpeedMeter, TokenBucketLimiter } from './rate-limiter.js';
 import { assertTransition, JOB_STATES, stateToLegacyStatus } from './state-machine.js';
 
@@ -51,6 +52,7 @@ const SPLIT_THRESHOLD = 16 * 1024 * 1024;
  *   isLive: boolean,
  *   livePlaylistUrl?: string,
  *   targetDuration?: number,
+ *   expectedDurationSec?: number,
  *   preferredExt: string,
  *   segments: PlannedSegment[]
  * }} SegmentPlan
@@ -243,17 +245,22 @@ export class SegmentDownloadEngine {
    * @param {{
    *   durableStore?: DurableJobStore,
    *   fetchFn?: typeof fetch,
+   *   fetchImpl?: typeof fetch,
    *   globalLimiter?: TokenBucketLimiter,
    *   stallTimeoutMs?: number,
-   *   networkPollMs?: number
+   *   networkPollMs?: number,
+   *   maxSegmentRetries?: number,
+   *   verifyMedia?: boolean
    * }} [opts]
    */
   constructor(opts = {}) {
     this.store = opts.durableStore || new DurableJobStore();
-    this._fetch = opts.fetchFn || globalThis.fetch.bind(globalThis);
+    this._fetch = opts.fetchFn || opts.fetchImpl || globalThis.fetch.bind(globalThis);
     this.globalLimiter = opts.globalLimiter || new TokenBucketLimiter(0);
     this._stallTimeoutMs = Math.max(500, opts.stallTimeoutMs || DEFAULT_SEGMENT_STALL_MS);
     this._networkPollMs = Math.max(200, opts.networkPollMs || 1200);
+    this._maxSegmentRetries = opts.maxSegmentRetries ?? 6;
+    this._verifyMedia = opts.verifyMedia !== false;
 
     /**
      * @type {Map<string, {
@@ -497,6 +504,21 @@ export class SegmentDownloadEngine {
         });
       }
 
+      if (opts.rateLimit !== false) {
+        assertMediaContentType(resp.headers.get('content-type'), `Segment ${segIndex}`);
+      }
+
+      if (byteRange && resp.status === 206) {
+        const cr = parseContentRangeStrict(resp.headers.get('content-range'));
+        if (!cr || cr.start !== byteRange.start || cr.end !== byteRange.end) {
+          await resp.body?.cancel().catch(() => {});
+          throw new DloaderError(
+            ERROR_CODES.HTTP_ERROR,
+            `Segment ${segIndex} Content-Range mismatch: expected ${byteRange.start}-${byteRange.end}, got ${resp.headers.get('content-range')}`
+          );
+        }
+      }
+
       const expectedLenFromRange = byteRange ? (byteRange.end - byteRange.start + 1) : 0;
       const clHeader = resp.headers.get('content-length');
       const expectedLenFromCl = clHeader && /^\d+$/.test(clHeader.trim()) ? Number.parseInt(clHeader.trim(), 10) : 0;
@@ -511,7 +533,15 @@ export class SegmentDownloadEngine {
       if (!reader) {
         const raw = new Uint8Array(await resp.arrayBuffer());
         if (mustSliceFullBody && byteRange) {
-          return raw.subarray(byteRange.start, byteRange.end + 1);
+          if (raw.byteLength < byteRange.end + 1) {
+            throw new DloaderError(
+              ERROR_CODES.NETWORK_OFFLINE,
+              `Truncated byte-range response for segment ${segIndex}`
+            );
+          }
+          const sliced = raw.subarray(byteRange.start, byteRange.end + 1);
+          if (opts.rateLimit !== false) assertNotErrorPayloadBytes(sliced, `Segment ${segIndex}`);
+          return sliced;
         }
         if (expectedLen > 0 && raw.byteLength !== expectedLen) {
           throw new DloaderError(
@@ -519,6 +549,7 @@ export class SegmentDownloadEngine {
             `Truncated segment ${segIndex}: expected ${expectedLen}, got ${raw.byteLength}`
           );
         }
+        if (opts.rateLimit !== false) assertNotErrorPayloadBytes(raw, `Segment ${segIndex}`);
         return raw;
       }
 
@@ -572,9 +603,12 @@ export class SegmentDownloadEngine {
             `Truncated byte-range response for segment ${segIndex}`
           );
         }
-        return combined.subarray(byteRange.start, byteRange.end + 1);
+        const sliced = combined.subarray(byteRange.start, byteRange.end + 1);
+        if (opts.rateLimit !== false) assertNotErrorPayloadBytes(sliced, `Segment ${segIndex}`);
+        return sliced;
       }
 
+      if (opts.rateLimit !== false) assertNotErrorPayloadBytes(combined, `Segment ${segIndex}`);
       return combined;
     } catch (err) {
       if (stalled && !parentSignal.aborted) {
@@ -679,12 +713,14 @@ export class SegmentDownloadEngine {
         throw new DloaderError(ERROR_CODES.URL_EXPIRED, `Track probe rejected with HTTP ${resp.status}`);
       }
       if (resp.status === 206) {
+        assertMediaContentType(resp.headers.get('content-type'), 'Track probe');
         const cr = resp.headers.get('content-range') || '';
         const m = /bytes\s+\d+-\d+\/(\d+)/i.exec(cr);
         const total = m ? Number.parseInt(m[1], 10) : null;
         return { totalSize: total && total > 0 ? total : null, resumable: Boolean(total && total > 0) };
       }
       if (resp.ok) {
+        assertMediaContentType(resp.headers.get('content-type'), 'Track probe');
         const cl = resp.headers.get('content-length');
         const total = cl && /^\d+$/.test(cl.trim()) ? Number.parseInt(cl.trim(), 10) : null;
         return { totalSize: total && total > 0 ? total : null, resumable: false };
@@ -874,6 +910,7 @@ export class SegmentDownloadEngine {
           isLive: parsed.isLive,
           livePlaylistUrl: parsed.isLive ? playlistUrl : undefined,
           targetDuration: parsed.targetDuration || 4,
+          expectedDurationSec: parsed.isLive ? 0 : (parsed.duration || 0),
           preferredExt: spec.ext || 'mp4',
           segments: planned
         },
@@ -975,6 +1012,7 @@ export class SegmentDownloadEngine {
           protocol: 'dash',
           isFmp4: true,
           isLive: parsed.isLive,
+          expectedDurationSec: parsed.isLive ? 0 : (videoTrack?.duration || parsed.duration || 0),
           preferredExt: videoTrack?.ext || audioTrack?.ext || spec.ext || 'mp4',
           segments: planned
         },
@@ -1119,6 +1157,14 @@ export class SegmentDownloadEngine {
       if (!existing.record) {
         const { plan, totalSize, resumable } = await this._buildSegmentPlan(spec, runState.controller.signal);
         if (runState.canceled) return;
+
+        // Check free space BEFORE starting (OPFS segments + assembled.out + final copy)
+        const estimatedBytes = totalSize || spec.format?.sizeBytes || spec.format?.estimatedBytes || 0;
+        if (estimatedBytes > 0) {
+          await this.store.opfs.checkAvailableSpace(estimatedBytes * 2, { label: spec.filename });
+        } else {
+          await this.store.opfs.checkAvailableSpace(16 * 1024 * 1024, { label: spec.filename });
+        }
 
         const connections = Math.max(1, Math.min(MAX_SEGMENT_CONNECTIONS, spec.connections || DEFAULT_SEGMENT_CONNECTIONS));
         const created = await this.store.createJob({
@@ -1442,9 +1488,15 @@ export class SegmentDownloadEngine {
       const audioSegments = [];
 
       const chunkByIdx = new Map(rec.chunks.map((c) => [c.index, c]));
+      let missingSegments = 0;
+      let stagedBytesTotal = 0;
       for (const seg of finalPlan.segments) {
         const ch = chunkByIdx.get(seg.index);
-        if (!ch || ch.state !== 'done' || ch.length <= 0) continue;
+        if (!ch || ch.state !== 'done' || ch.length <= 0) {
+          missingSegments++;
+          continue;
+        }
+        stagedBytesTotal += ch.length;
         const ref = { filename: ch.filename || seg.filename, length: ch.length };
         if (seg.track === 'audio') {
           audioSegments.push(ref);
@@ -1452,6 +1504,16 @@ export class SegmentDownloadEngine {
           videoSegments.push(ref);
         }
       }
+
+      if (missingSegments > 0) {
+        throw new DloaderError(
+          ERROR_CODES.STORAGE_CORRUPT,
+          `Segment count verification failed: ${missingSegments} of ${finalPlan.segments.length} planned segments missing before assembly`
+        );
+      }
+
+      // Check free space before creating assembled.out (staging copy + final Downloads copy)
+      await this.store.opfs.checkAvailableSpace(stagedBytesTotal, { label: `assembling ${rec.filename}` });
 
       const assembled = await assembleSegmentJob({
         opfs: this.store.opfs,
@@ -1461,7 +1523,11 @@ export class SegmentDownloadEngine {
         audioSegments,
         isFmp4: finalPlan.isFmp4,
         preferredExt: finalPlan.preferredExt || rec.ext || 'mp4',
-        workerUrl: run.workerUrl
+        workerUrl: run.workerUrl,
+        verifyMedia: this._verifyMedia,
+        expectedVideo: videoSegments.length > 0,
+        expectedAudio: audioSegments.length > 0,
+        expectedDurationSec: finalPlan.isLive ? null : (finalPlan.expectedDurationSec || null)
       });
 
       if (assembled.finalFilename !== rec.filename || assembled.fallbackWarning) {
@@ -1476,11 +1542,13 @@ export class SegmentDownloadEngine {
         });
       }
 
+      const stagedFile = await this.store.opfs.getStagedFile(jobId, ASSEMBLED_OUTPUT_FILENAME);
+      await this.store.opfs.checkAvailableSpace(stagedFile.size, { label: `final copy of ${assembled.finalFilename}` });
+
       // Transition to handoff and hand off disk-backed OPFS File (zero RAM copy)
       rec = await this._transitionState(jobId, JOB_STATES.HANDOFF);
       this._emitSnapshot(rec, callbacks);
 
-      const stagedFile = await this.store.opfs.getStagedFile(jobId, ASSEMBLED_OUTPUT_FILENAME);
       await callbacks.onReadyForHandoff(jobId, {
         file: stagedFile,
         filename: assembled.finalFilename,
@@ -1637,6 +1705,12 @@ export class SegmentDownloadEngine {
               bytes = sanitizeTsSegment(bytes);
             }
 
+            if (segIdx % 8 === 0) {
+              await this.store.opfs.checkAvailableSpace(Math.max(bytes.byteLength * 2, 4 * 1024 * 1024), {
+                label: rec.filename
+              });
+            }
+
             const committed = await this.store.commitChunk(jobId, segIdx, bytes, {
               segmentName: segSpec.filename
             });
@@ -1688,7 +1762,7 @@ export class SegmentDownloadEngine {
               continue;
             }
 
-            if (attempt >= 6) {
+            if (attempt >= this._maxSegmentRetries) {
               fatalError = err instanceof DloaderError
                 ? err
                 : new DloaderError(
