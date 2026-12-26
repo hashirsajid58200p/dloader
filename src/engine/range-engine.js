@@ -22,20 +22,21 @@ import { assertTransition, JOB_STATES, stateToLegacyStatus } from './state-machi
 import { assertMediaContentType, assertNotErrorPayloadBytes } from './media-guard.js';
 import { verifyStagedMediaFile } from './verifier.js';
 
+const KB = 1024;
 const MB = 1024 * 1024;
 
 /** @type {Record<string, { chunkSize: number, maxConnections: number }>} */
 export const HOST_PROFILES = {
-  'googlevideo.com': { chunkSize: 2 * MB, maxConnections: 4 },
-  'fbcdn.net': { chunkSize: 2 * MB, maxConnections: 4 },
-  'cdninstagram.com': { chunkSize: 2 * MB, maxConnections: 4 },
-  'twimg.com': { chunkSize: 4 * MB, maxConnections: 6 }
+  'googlevideo.com': { chunkSize: 1 * MB, maxConnections: 4 },
+  'fbcdn.net': { chunkSize: 1 * MB, maxConnections: 4 },
+  'cdninstagram.com': { chunkSize: 1 * MB, maxConnections: 4 },
+  'twimg.com': { chunkSize: 1 * MB, maxConnections: 4 }
 };
 
 /**
  * Select fixed chunk size and max connection cap for a given host & file size.
- * Default is 4 MB (configurable per host profile), using 1 MB for smaller files (< 16 MB)
- * so mid-sized files still benefit from parallel chunks and fine-grained crash durability.
+ * Sized to commit verified parts frequently so mid-download crashes/pauses stay strictly
+ * under 1.1x transfer overhead on range-capable servers.
  * @param {number} totalSize
  * @param {string} host
  * @param {number} [overrideChunkSize]
@@ -50,15 +51,21 @@ export function resolveHostProfile(totalSize, host, overrideChunkSize = 0) {
       break;
     }
   }
-  const maxConnections = matched ? matched.maxConnections : 16;
-  if (overrideChunkSize && overrideChunkSize >= 64 * 1024) {
-    return { chunkSize: overrideChunkSize, maxConnections };
+  const baseMax = matched ? matched.maxConnections : 8;
+  if (overrideChunkSize && overrideChunkSize >= 64 * KB) {
+    return { chunkSize: overrideChunkSize, maxConnections: baseMax };
   }
-  const baseChunk = matched ? matched.chunkSize : 4 * MB;
-  const chunkSize = totalSize > 0 && totalSize < 16 * MB
-    ? Math.min(baseChunk, 1 * MB)
-    : baseChunk;
-  return { chunkSize, maxConnections };
+  if (totalSize > 0 && totalSize <= 4 * MB) {
+    return { chunkSize: 128 * KB, maxConnections: Math.min(baseMax, 2) };
+  }
+  if (totalSize > 4 * MB && totalSize <= 32 * MB) {
+    return { chunkSize: 256 * KB, maxConnections: Math.min(baseMax, 3) };
+  }
+  if (totalSize > 32 * MB && totalSize <= 128 * MB) {
+    return { chunkSize: 512 * KB, maxConnections: Math.min(baseMax, 4) };
+  }
+  const baseChunk = matched ? matched.chunkSize : 1 * MB;
+  return { chunkSize: baseChunk, maxConnections: Math.min(baseMax, 4) };
 }
 
 /**
@@ -191,10 +198,15 @@ export class RangeDownloadEngine {
      *   inFlightBytes: Map<number, number>,
      *   restartReason: string,
      *   validatorRestarts: number,
-     *   lastActivityAt: number
+     *   lastActivityAt: number,
+     *   backoffUntil: number,
+     *   throttleStreak: number,
+     *   activeLimit: number
      * }>}
      */
     this._runs = new Map();
+    /** @type {Set<string>} Synchronous single-flight guard across async startJob/resumeJob preambles */
+    this._startingJobs = new Set();
   }
 
   /**
@@ -381,8 +393,8 @@ export class RangeDownloadEngine {
       if (headResp.status === 410) {
         throw new DloaderError(ERROR_CODES.URL_EXPIRED, `Probe failed with HTTP ${headResp.status}`);
       }
-      if (headResp.status === 429 || headResp.status === 503) {
-        const waitMs = parseRetryAfterMs(headResp.headers.get('retry-after'), 1500);
+      if (headResp.status === 429 || (headResp.status >= 500 && headResp.status <= 599)) {
+        const waitMs = parseRetryAfterMs(headResp.headers.get('retry-after'), Math.min(15000, 1000 * (2 ** (attempts - 1))));
         await abortableSleep(waitMs, signal);
         continue;
       }
@@ -420,8 +432,8 @@ export class RangeDownloadEngine {
         if (getResp.status === 403 || getResp.status === 410) {
           throw new DloaderError(ERROR_CODES.URL_EXPIRED, `Probe failed with HTTP ${getResp.status}`);
         }
-        if (getResp.status === 429 || getResp.status === 503) {
-          const waitMs = parseRetryAfterMs(getResp.headers.get('retry-after'), 1500);
+        if (getResp.status === 429 || (getResp.status >= 500 && getResp.status <= 599)) {
+          const waitMs = parseRetryAfterMs(getResp.headers.get('retry-after'), Math.min(15000, 1000 * (2 ** (attempts - 1))));
           await abortableSleep(waitMs, signal);
           continue;
         }
@@ -533,13 +545,25 @@ export class RangeDownloadEngine {
         continue;
       }
 
-      // Probe the SAME media host only
+      // Probe the SAME media host only (fall back to tiny ranged GET if CDN rejects HEAD)
       const probeAc = new AbortController();
       const onParentAbort = () => probeAc.abort();
       signal.addEventListener('abort', onParentAbort, { once: true });
       const probeTimer = setTimeout(() => probeAc.abort(), 3500);
       try {
-        const resp = await this._fetch(url, { method: 'HEAD', credentials: credentialsForUrl(url), signal: probeAc.signal });
+        let resp;
+        try {
+          resp = await this._fetch(url, { method: 'HEAD', credentials: credentialsForUrl(url), signal: probeAc.signal });
+        } catch (headErr) {
+          if (probeAc.signal.aborted) throw headErr;
+          resp = await this._fetch(url, {
+            method: 'GET',
+            headers: { Range: 'bytes=0-0' },
+            credentials: credentialsForUrl(url),
+            signal: probeAc.signal
+          });
+          await resp.body?.cancel().catch(() => {});
+        }
         clearTimeout(probeTimer);
         signal.removeEventListener('abort', onParentAbort);
         if (resp.status === 403 || resp.status === 410) {
@@ -616,10 +640,11 @@ export class RangeDownloadEngine {
         throw new DloaderError(ERROR_CODES.URL_EXPIRED, `Chunk ${chunk.index} rejected with HTTP ${resp.status}`);
       }
 
-      if (resp.status === 429 || resp.status === 503) {
+      if (resp.status === 429 || (resp.status >= 500 && resp.status <= 599)) {
         await resp.body?.cancel().catch(() => {});
-        const retryMs = parseRetryAfterMs(resp.headers.get('retry-after'), 2000);
-        throw new DloaderError(ERROR_CODES.HTTP_ERROR, `Throttled (HTTP ${resp.status})`, {
+        const retryHdr = resp.headers.get('retry-after');
+        const retryMs = retryHdr ? parseRetryAfterMs(retryHdr, 1500) : 0;
+        throw new DloaderError(ERROR_CODES.HTTP_ERROR, `Server busy/throttled (HTTP ${resp.status})`, {
           details: { status: resp.status, retryAfterMs: retryMs, throttled: true }
         });
       }
@@ -961,7 +986,14 @@ export class RangeDownloadEngine {
    * @param {RangeEngineCallbacks} callbacks
    */
   async startJob(spec, callbacks) {
-    await this.store.init();
+    if (this._runs.has(spec.jobId) || this._startingJobs.has(spec.jobId)) return;
+    this._startingJobs.add(spec.jobId);
+    try {
+      await this.store.init();
+    } catch (initErr) {
+      this._startingJobs.delete(spec.jobId);
+      throw initErr;
+    }
     const runState = {
       controller: new AbortController(),
       paused: false,
@@ -971,7 +1003,10 @@ export class RangeDownloadEngine {
       inFlightBytes: new Map(),
       restartReason: '',
       validatorRestarts: 0,
-      lastActivityAt: Date.now()
+      lastActivityAt: Date.now(),
+      backoffUntil: 0,
+      throttleStreak: 0,
+      activeLimit: Math.max(1, Math.min(16, spec.connections || 4))
     };
     this._runs.set(spec.jobId, runState);
 
@@ -1077,6 +1112,7 @@ export class RangeDownloadEngine {
       await this._handleRunError(spec.jobId, err, callbacks);
     } finally {
       this._runs.delete(spec.jobId);
+      this._startingJobs.delete(spec.jobId);
     }
   }
 
@@ -1088,62 +1124,73 @@ export class RangeDownloadEngine {
    * @param {{ newUrl?: string, headers?: Record<string, string>, connections?: number, speedLimitBps?: number }} [opts]
    */
   async resumeJob(jobId, callbacks, opts = {}) {
-    if (this._runs.has(jobId)) return;
-    await this.store.init();
-
-    const loaded = await this.store.loadOrRecoverJob(jobId);
-    if (!loaded.record) {
-      await callbacks.onError(jobId, {
-        state: JOB_STATES.FAILED,
-        errorCode: ERROR_CODES.STORAGE_CORRUPT,
-        errorMessage: 'Cannot resume: journal and staged files missing'
-      });
-      return;
-    }
-
-    if (loaded.record.state === JOB_STATES.DONE) {
-      this._emitSnapshot(loaded.record, callbacks);
-      return;
-    }
-
-    // Verify tail chunks near crash/pause boundary before fetching missing chunks
-    await this.store.verifyTail(jobId, { tailCount: 4 });
-
-    if (opts.newUrl || opts.headers || opts.connections || opts.speedLimitBps !== undefined) {
-      await this.store.journal.mutateJob(jobId, (cur) => {
-        if (opts.newUrl) cur.source.url = opts.newUrl;
-        if (opts.headers) cur.source.headers = { ...(cur.source.headers || {}), ...opts.headers };
-        if (opts.connections) cur.connections = Math.max(1, Math.min(16, opts.connections));
-        if (opts.speedLimitBps !== undefined) cur.speedLimitBps = Math.max(0, opts.speedLimitBps);
-        return cur;
-      });
-    }
-
-    const refreshed = (await this.store.loadOrRecoverJob(jobId)).record;
-    const runState = {
-      controller: new AbortController(),
-      paused: false,
-      canceled: false,
-      limiter: new TokenBucketLimiter(refreshed?.speedLimitBps || 0),
-      speedMeter: new SpeedMeter(3000),
-      inFlightBytes: new Map(),
-      restartReason: '',
-      validatorRestarts: 0,
-      lastActivityAt: Date.now()
-    };
-    this._runs.set(jobId, runState);
-
+    if (this._runs.has(jobId) || this._startingJobs.has(jobId)) return;
+    this._startingJobs.add(jobId);
     try {
-      await this._executeFromJournal(jobId, callbacks);
-      if (runState.paused && !runState.canceled) {
-        this.store.opfs.closeRangeHandle(jobId);
-        const pausedRec = await this._transitionState(jobId, JOB_STATES.PAUSED);
-        this._emitSnapshot(pausedRec, callbacks);
+      await this.store.init();
+
+      const loaded = await this.store.loadOrRecoverJob(jobId);
+      if (!loaded.record) {
+        await callbacks.onError(jobId, {
+          state: JOB_STATES.FAILED,
+          errorCode: ERROR_CODES.STORAGE_CORRUPT,
+          errorMessage: 'Cannot resume: journal and staged files missing'
+        });
+        return;
       }
-    } catch (err) {
-      await this._handleRunError(jobId, err, callbacks);
+
+      if (loaded.record.state === JOB_STATES.DONE) {
+        this._emitSnapshot(loaded.record, callbacks);
+        return;
+      }
+
+      // Verify tail chunks near crash/pause boundary before fetching missing chunks
+      await this.store.verifyTail(jobId, { tailCount: 4 });
+
+      if (opts.newUrl || opts.headers || opts.connections || opts.speedLimitBps !== undefined) {
+        await this.store.journal.mutateJob(jobId, (cur) => {
+          if (opts.newUrl) cur.source.url = opts.newUrl;
+          if (opts.headers) cur.source.headers = { ...(cur.source.headers || {}), ...opts.headers };
+          if (opts.connections) {
+            const profMax = resolveHostProfile(cur.totalSize || 0, cur.host || '').maxConnections;
+            cur.connections = Math.max(1, Math.min(profMax, opts.connections));
+          }
+          if (opts.speedLimitBps !== undefined) cur.speedLimitBps = Math.max(0, opts.speedLimitBps);
+          return cur;
+        });
+      }
+
+      const refreshed = (await this.store.loadOrRecoverJob(jobId)).record;
+      const runState = {
+        controller: new AbortController(),
+        paused: false,
+        canceled: false,
+        limiter: new TokenBucketLimiter(refreshed?.speedLimitBps || 0),
+        speedMeter: new SpeedMeter(3000),
+        inFlightBytes: new Map(),
+        restartReason: '',
+        validatorRestarts: 0,
+        lastActivityAt: Date.now(),
+        backoffUntil: 0,
+        throttleStreak: 0,
+        activeLimit: Math.max(1, Math.min(16, refreshed?.connections || 4))
+      };
+      this._runs.set(jobId, runState);
+
+      try {
+        await this._executeFromJournal(jobId, callbacks);
+        if (runState.paused && !runState.canceled) {
+          this.store.opfs.closeRangeHandle(jobId);
+          const pausedRec = await this._transitionState(jobId, JOB_STATES.PAUSED);
+          this._emitSnapshot(pausedRec, callbacks);
+        }
+      } catch (err) {
+        await this._handleRunError(jobId, err, callbacks);
+      } finally {
+        this._runs.delete(jobId);
+      }
     } finally {
-      this._runs.delete(jobId);
+      this._startingJobs.delete(jobId);
     }
   }
 
@@ -1161,6 +1208,11 @@ export class RangeDownloadEngine {
     while (!run.paused && !run.canceled) {
       let rec = (await this.store.loadOrRecoverJob(jobId)).record;
       if (!rec) throw new DloaderError(ERROR_CODES.STORAGE_CORRUPT, 'Journal disappeared mid-download');
+
+      if (rec.state === JOB_STATES.DONE) {
+        this._emitSnapshot(rec, callbacks);
+        return;
+      }
 
       // Sleep/wake: if wall clock jumped far past last activity, re-probe instead of trusting sockets
       if (run.lastActivityAt && Date.now() - run.lastActivityAt > CLOCK_GAP_MS) {
@@ -1225,6 +1277,14 @@ export class RangeDownloadEngine {
       }
 
       if (run.paused || run.canceled) return;
+
+      // Re-read before VERIFYING in case handoff confirmation already marked the job DONE
+      rec = (await this.store.loadOrRecoverJob(jobId)).record;
+      if (!rec) throw new DloaderError(ERROR_CODES.STORAGE_CORRUPT, 'Journal disappeared before verify');
+      if (rec.state === JOB_STATES.DONE) {
+        this._emitSnapshot(rec, callbacks);
+        return;
+      }
 
       // Verification pass (size + streaming CRC32 + optional server digest)
       rec = await this._transitionState(jobId, JOB_STATES.VERIFYING);
@@ -1314,9 +1374,11 @@ export class RangeDownloadEngine {
     let networkWaitPromise = null;
 
     const workerCount = Math.max(1, Math.min(rec.connections || 4, pendingQueue.length, 16));
+    run.activeLimit = workerCount;
 
-    const worker = async () => {
+    const worker = async (workerIdx) => {
       while (!poolAc.signal.aborted && !fatalError && specialOutcome === 'ok') {
+        if (workerIdx >= run.activeLimit) return;
         if (networkWaitPromise) {
           await networkWaitPromise;
           continue;
@@ -1332,6 +1394,11 @@ export class RangeDownloadEngine {
             await networkWaitPromise;
             continue;
           }
+          const sharedWait = run.backoffUntil - Date.now();
+          if (sharedWait > 0) {
+            await abortableSleep(sharedWait, poolAc.signal).catch(() => {});
+            continue;
+          }
 
           const latest = (await this.store.loadOrRecoverJob(jobId)).record;
           const chunk = latest?.chunks[chunkIdx];
@@ -1340,6 +1407,7 @@ export class RangeDownloadEngine {
           try {
             const bytes = await this._fetchChunkBytes(latest, chunk, poolAc.signal, callbacks);
             if (poolAc.signal.aborted) return;
+            run.throttleStreak = 0;
             if (chunkIdx % 4 === 0) {
               const remainingBytes = latest.chunks
                 .filter((c) => c.state !== 'done')
@@ -1373,15 +1441,28 @@ export class RangeDownloadEngine {
               return;
             }
 
-            // 429 / 503 with Retry-After
+            // 429 / 5xx: honour Retry-After, apply shared exponential backoff, and lower active connections
             if (err instanceof DloaderError && err.details?.throttled) {
               throttleWaits++;
+              run.throttleStreak++;
               if (throttleWaits > 8) {
                 fatalError = err;
                 poolAc.abort();
                 return;
               }
-              await abortableSleep(err.details.retryAfterMs || 2000, poolAc.signal).catch(() => {});
+              const nextLimit = Math.max(1, Math.floor(run.activeLimit / 2));
+              if (nextLimit < run.activeLimit) {
+                run.activeLimit = nextLimit;
+                const updatedConn = await this.store.journal.mutateJob(jobId, (cur) => {
+                  cur.connections = nextLimit;
+                  return cur;
+                }).catch(() => null);
+                if (updatedConn) this._emitSnapshot(updatedConn, callbacks);
+              }
+              const expMs = Math.min(30000, 600 * (2 ** Math.min(run.throttleStreak - 1, 5)));
+              const waitMs = err.details.retryAfterMs && err.details.retryAfterMs > 0 ? err.details.retryAfterMs : expMs;
+              run.backoffUntil = Math.max(run.backoffUntil, Date.now() + waitMs);
+              await abortableSleep(waitMs, poolAc.signal).catch(() => {});
               continue;
             }
 
@@ -1422,7 +1503,7 @@ export class RangeDownloadEngine {
     };
 
     try {
-      await Promise.all(Array.from({ length: workerCount }, () => worker()));
+      await Promise.all(Array.from({ length: workerCount }, (_, idx) => worker(idx)));
     } finally {
       run.controller.signal.removeEventListener('abort', onRunAbort);
     }

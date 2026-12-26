@@ -268,8 +268,10 @@ export function initEngineHostBridge({ hostKind }) {
   }
 
   // Chrome offscreen: keep Web Locks single-leader (multiple offscreen docs shouldn't exist, but be safe).
-  // Firefox Manager: skip Web Locks — zombie tabs holding the lock were leaving downloads stuck on
-  // "Connecting to download engine…". Background forceNew closes duplicate Manager tabs instead.
+  // Firefox Manager: use a live BroadcastChannel ping (150ms) so a second Manager tab stays UI-only
+  // without spawning a duplicate Engine Worker, while a dead/zombie tab can never hold leadership.
+  /** @type {BroadcastChannel | null} */
+  let leaderChannel = null;
   if (hostKind === 'offscreen' && typeof navigator !== 'undefined' && navigator.locks?.request) {
     navigator.locks.request('dloader_engine_host_leader', async () => {
       if (disposed) return;
@@ -281,6 +283,32 @@ export function initEngineHostBridge({ hostKind }) {
     }).catch(() => {
       becomeLeader();
     });
+  } else if (hostKind === 'manager' && typeof BroadcastChannel !== 'undefined') {
+    leaderChannel = new BroadcastChannel('dloader_manager_host_leader');
+    let existingLeaderReplied = false;
+    leaderChannel.onmessage = (ev) => {
+      const m = ev.data;
+      if (!m || m.from === hostId) return;
+      if (m.type === 'WHO_IS_LEADER' && isLeader && !disposed) {
+        leaderChannel?.postMessage({ type: 'I_AM_LEADER', from: hostId });
+      } else if (m.type === 'I_AM_LEADER') {
+        existingLeaderReplied = true;
+      } else if (m.type === 'LEADER_EXIT' && !isLeader && !disposed) {
+        // Previous leader closed — contest cleanly with a tiny jitter
+        existingLeaderReplied = false;
+        leaderChannel?.postMessage({ type: 'WHO_IS_LEADER', from: hostId });
+        setTimeout(() => {
+          if (!existingLeaderReplied && !disposed) becomeLeader();
+        }, 120 + Math.floor(Math.random() * 80));
+      }
+    };
+    leaderChannel.postMessage({ type: 'WHO_IS_LEADER', from: hostId });
+    setTimeout(() => {
+      if (!existingLeaderReplied && !disposed) {
+        becomeLeader();
+        leaderChannel?.postMessage({ type: 'I_AM_LEADER', from: hostId });
+      }
+    }, 150);
   } else {
     becomeLeader();
   }
@@ -519,11 +547,28 @@ export function initEngineHostBridge({ hostKind }) {
     }
   });
 
+  if (typeof window !== 'undefined' && leaderChannel) {
+    window.addEventListener('pagehide', () => {
+      if (isLeader) {
+        try { leaderChannel?.postMessage({ type: 'LEADER_EXIT', from: hostId }); } catch {}
+      }
+      try { leaderChannel?.close(); } catch {}
+    });
+  }
+
   return {
     hostId,
     dispose() {
+      const wasLeader = isLeader;
       disposed = true;
       isLeader = false;
+      if (leaderChannel) {
+        if (wasLeader) {
+          try { leaderChannel.postMessage({ type: 'LEADER_EXIT', from: hostId }); } catch {}
+        }
+        try { leaderChannel.close(); } catch {}
+        leaderChannel = null;
+      }
       if (hbTimer) {
         clearInterval(hbTimer);
         hbTimer = null;

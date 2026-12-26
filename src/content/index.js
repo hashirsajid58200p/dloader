@@ -1249,8 +1249,8 @@ import {
           setMascotCaption('Saved', true);
           activeJobId = null;
           setTimeout(() => setMascotCaption('Download', false), 2200);
-        } else if (job.status === 'error') {
-          setMascotCaption('Error', false);
+        } else if (job.status === 'error' || job.status === 'cancelled' || job.status === 'paused') {
+          setMascotCaption(job.status === 'paused' ? 'Paused' : 'Error', false);
           activeJobId = null;
           setTimeout(() => setMascotCaption('Download', false), 2500);
         } else if (job.status === 'muxing') {
@@ -1260,6 +1260,13 @@ import {
           setMascotCaption(`${job.progress || 0}%${spd}`, true);
         }
       }
+    });
+
+    // Scoped close warning while a download started on this tab is active (where browser allows it).
+    window.addEventListener('beforeunload', (ev) => {
+      if (!activeJobId) return;
+      ev.preventDefault();
+      ev.returnValue = '';
     });
 
     chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {

@@ -6,8 +6,8 @@ export const DEFAULT_SETTINGS = {
   uiDefaultsVersion: 2,
   skipAdVideos: true,
   companion_enabled: false,
-  /** When true, recovered downloads auto-resume after startup; default is paused + Resume all. */
-  auto_resume_recovered: false,
+  /** When true (default), recovered downloads auto-resume after reopen; user-paused jobs stay paused. */
+  auto_resume_recovered: true,
   proxyUrl: '',
   threads: 4,
   speedLimitBps: 0,

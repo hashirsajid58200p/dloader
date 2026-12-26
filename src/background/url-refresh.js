@@ -164,15 +164,15 @@ export async function refreshJobUrl(job, opts = {}) {
 
     if (extractor === 'youtube' || videoId) {
       if (!videoId) {
-        return failRefresh(ERROR_CODES.EXTRACTOR_FAILED, 'YouTube video id missing from source descriptor');
+        return failRefresh(ERROR_CODES.URL_EXPIRED, 'Link expired — Open the video page to continue');
       }
       const media = await fetchYoutube(videoId);
       if (!media?.formats?.length) {
-        return failRefresh(ERROR_CODES.EXTRACTOR_FAILED, 'YouTube re-extraction returned no formats');
+        return failRefresh(ERROR_CODES.URL_EXPIRED, 'Link expired — Open the video page to continue');
       }
       format = matchFormatSelection(media.formats, descriptor.formatSelection || {});
       if (!format?.url) {
-        return failRefresh(ERROR_CODES.EXTRACTOR_FAILED, 'Could not match previous YouTube format after refresh');
+        return failRefresh(ERROR_CODES.URL_EXPIRED, 'Link expired — Open the video page to continue');
       }
       newUrl = format.url;
       newAudioUrl = format.audioUrl || '';
@@ -182,8 +182,8 @@ export async function refreshJobUrl(job, opts = {}) {
       const resigned = await resignSignedUrl(oldUrl);
       if (!resigned) {
         return failRefresh(
-          ERROR_CODES.EXTRACTOR_FAILED,
-          'Could not re-sign expired URL (no /__control/sign or invalid signed URL)'
+          ERROR_CODES.URL_EXPIRED,
+          'Link expired — Open the video page to continue'
         );
       }
       newUrl = resigned;
@@ -196,14 +196,14 @@ export async function refreshJobUrl(job, opts = {}) {
       const tabMedia = await opts.getTabMedia(Number(descriptor.params.tabId));
       const media = pickTabMedia(tabMedia, descriptor);
       if (!media?.formats?.length) {
-        // Fall through to same-URL probe (manifest may still be valid with fresh cookies)
+        // Fall through to same-URL probe (may still be valid with fresh cookies; 403/410 will ask user to open page)
         newUrl = descriptor.url || job?.format?.url || '';
         newAudioUrl = descriptor.audioUrl || job?.format?.audioUrl || '';
         format = sanitizeFormatForPersistence(job.format || descriptor.format || { url: newUrl });
       } else {
         format = matchFormatSelection(media.formats, descriptor.formatSelection || {});
         if (!format?.url) {
-          return failRefresh(ERROR_CODES.EXTRACTOR_FAILED, 'Could not match sniffed format after refresh');
+          return failRefresh(ERROR_CODES.URL_EXPIRED, 'Link expired — Open the video page to continue');
         }
         newUrl = format.url;
         newAudioUrl = format.audioUrl || '';
@@ -226,10 +226,10 @@ export async function refreshJobUrl(job, opts = {}) {
     }
 
     if (!newUrl) {
-      return failRefresh(ERROR_CODES.EXTRACTOR_FAILED, 'Refresh produced an empty URL');
+      return failRefresh(ERROR_CODES.URL_EXPIRED, 'Link expired — Open the video page to continue');
     }
 
-    // Validator compare for direct/range files (skip for manifests — size is not a single file)
+    // Validator compare for direct/split files (continue only if size and validators match)
     const protocol = format?.protocol || descriptor.formatSelection?.protocol || job?.protocol || 'direct';
     /** @type {RefreshResult['validators']} */
     let validators = { contentLength: null, etag: '', lastModified: '' };
@@ -237,7 +237,7 @@ export async function refreshJobUrl(job, opts = {}) {
     let restartRequired = false;
     let changeReason = '';
 
-    if (protocol === 'direct' && !newAudioUrl) {
+    if (protocol === 'direct' || protocol === 'split') {
       try {
         const probed = await probeValidators(newUrl, nextHeaders, opts.signal);
         validators = {
@@ -251,9 +251,9 @@ export async function refreshJobUrl(job, opts = {}) {
         if (!sameFile) restartRequired = true;
       } catch (err) {
         if (err instanceof DloaderError && err.code === ERROR_CODES.URL_EXPIRED) {
-          return failRefresh(ERROR_CODES.URL_EXPIRED, err.message);
+          return failRefresh(ERROR_CODES.URL_EXPIRED, 'Link expired — Open the video page to continue');
         }
-        // Probe failure is non-fatal for refresh of exotic hosts — continue with new URL
+        // Probe failure is non-fatal for exotic hosts — continue with new URL
       }
     }
 

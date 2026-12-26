@@ -273,10 +273,15 @@ export class SegmentDownloadEngine {
      *   inFlightBytes: Map<number, number>,
      *   keyCryptoCache: Map<string, CryptoKey>,
      *   workerUrl: string,
-     *   lastActivityAt: number
+     *   lastActivityAt: number,
+     *   backoffUntil: number,
+     *   throttleStreak: number,
+     *   activeLimit: number
      * }>}
      */
     this._runs = new Map();
+    /** @type {Set<string>} Synchronous single-flight guard across async startJob/resumeJob preambles */
+    this._startingJobs = new Set();
   }
 
   /** @param {number} bytesPerSec */
@@ -410,8 +415,8 @@ export class SegmentDownloadEngine {
         if (resp.status === 403 || resp.status === 410) {
           throw new DloaderError(ERROR_CODES.URL_EXPIRED, `Manifest rejected with HTTP ${resp.status}`);
         }
-        if (resp.status === 429 || resp.status === 503) {
-          const retryMs = parseRetryAfterMs(resp.headers.get('retry-after'), 1500);
+        if (resp.status === 429 || (resp.status >= 500 && resp.status <= 599)) {
+          const retryMs = parseRetryAfterMs(resp.headers.get('retry-after'), Math.min(15000, 1000 * (2 ** (attempts - 1))));
           await abortableSleep(retryMs, parentSignal);
           continue;
         }
@@ -490,10 +495,11 @@ export class SegmentDownloadEngine {
         await resp.body?.cancel().catch(() => {});
         throw new DloaderError(ERROR_CODES.URL_EXPIRED, `Segment ${segIndex} rejected with HTTP ${resp.status}`);
       }
-      if (resp.status === 429 || resp.status === 503) {
+      if (resp.status === 429 || (resp.status >= 500 && resp.status <= 599)) {
         await resp.body?.cancel().catch(() => {});
-        const retryMs = parseRetryAfterMs(resp.headers.get('retry-after'), 2000);
-        throw new DloaderError(ERROR_CODES.HTTP_ERROR, `Throttled (HTTP ${resp.status})`, {
+        const retryHdr = resp.headers.get('retry-after');
+        const retryMs = retryHdr ? parseRetryAfterMs(retryHdr, 1500) : 0;
+        throw new DloaderError(ERROR_CODES.HTTP_ERROR, `Server busy/throttled (HTTP ${resp.status})`, {
           details: { status: resp.status, retryAfterMs: retryMs, throttled: true }
         });
       }
@@ -1088,7 +1094,19 @@ export class SegmentDownloadEngine {
       signal.addEventListener('abort', onParent, { once: true });
       const timer = setTimeout(() => probeAc.abort(), 3500);
       try {
-        const resp = await this._fetch(probeUrl, { method: 'HEAD', credentials: credentialsForUrl(probeUrl), signal: probeAc.signal });
+        let resp;
+        try {
+          resp = await this._fetch(probeUrl, { method: 'HEAD', credentials: credentialsForUrl(probeUrl), signal: probeAc.signal });
+        } catch (headErr) {
+          if (probeAc.signal.aborted) throw headErr;
+          resp = await this._fetch(probeUrl, {
+            method: 'GET',
+            headers: { Range: 'bytes=0-0' },
+            credentials: credentialsForUrl(probeUrl),
+            signal: probeAc.signal
+          });
+          await resp.body?.cancel().catch(() => {});
+        }
         clearTimeout(timer);
         signal.removeEventListener('abort', onParent);
         if (resp.status === 403 || resp.status === 410) {
@@ -1114,8 +1132,14 @@ export class SegmentDownloadEngine {
    * @param {SegmentEngineCallbacks} callbacks
    */
   async startJob(spec, callbacks) {
-    if (this._runs.has(spec.jobId)) return;
-    await this.store.init();
+    if (this._runs.has(spec.jobId) || this._startingJobs.has(spec.jobId)) return;
+    this._startingJobs.add(spec.jobId);
+    try {
+      await this.store.init();
+    } catch (initErr) {
+      this._startingJobs.delete(spec.jobId);
+      throw initErr;
+    }
 
     const runState = {
       controller: new AbortController(),
@@ -1127,7 +1151,10 @@ export class SegmentDownloadEngine {
       inFlightBytes: new Map(),
       keyCryptoCache: new Map(),
       workerUrl: spec.mediabunnyWorkerUrl || '',
-      lastActivityAt: Date.now()
+      lastActivityAt: Date.now(),
+      backoffUntil: 0,
+      throttleStreak: 0,
+      activeLimit: Math.max(1, Math.min(MAX_SEGMENT_CONNECTIONS, spec.connections || DEFAULT_SEGMENT_CONNECTIONS))
     };
     this._runs.set(spec.jobId, runState);
 
@@ -1215,6 +1242,7 @@ export class SegmentDownloadEngine {
       await this._handleRunError(spec.jobId, err, callbacks);
     } finally {
       this._runs.delete(spec.jobId);
+      this._startingJobs.delete(spec.jobId);
     }
   }
 
@@ -1233,72 +1261,80 @@ export class SegmentDownloadEngine {
    * }} [opts]
    */
   async resumeJob(jobId, callbacks, opts = {}) {
-    if (this._runs.has(jobId)) return;
-    await this.store.init();
-
-    const loaded = await this.store.loadOrRecoverJob(jobId);
-    if (!loaded.record) {
-      await callbacks.onError(jobId, {
-        state: JOB_STATES.FAILED,
-        errorCode: ERROR_CODES.STORAGE_CORRUPT,
-        errorMessage: 'Cannot resume segment job: journal and staged files missing'
-      });
-      return;
-    }
-
-    if (loaded.record.state === JOB_STATES.DONE) {
-      this._emitSnapshot(loaded.record, callbacks);
-      return;
-    }
-
-    // Verify tail segments near crash/pause boundary before fetching remaining segments
-    await this.store.verifyTail(jobId, { tailCount: 4 });
-
-    if (opts.newUrl || opts.newAudioUrl || opts.headers || opts.connections || opts.speedLimitBps !== undefined) {
-      await this.store.journal.mutateJob(jobId, (cur) => {
-        if (opts.newUrl) {
-          cur.source.url = opts.newUrl;
-          if (cur.source.format) cur.source.format.url = opts.newUrl;
-        }
-        if (opts.newAudioUrl) {
-          if (cur.source.format) cur.source.format.audioUrl = opts.newAudioUrl;
-        }
-        if (opts.headers) cur.source.headers = { ...(cur.source.headers || {}), ...opts.headers };
-        if (opts.connections) cur.connections = Math.max(1, Math.min(MAX_SEGMENT_CONNECTIONS, opts.connections));
-        if (opts.speedLimitBps !== undefined) cur.speedLimitBps = Math.max(0, opts.speedLimitBps);
-        return cur;
-      });
-    }
-
-    const refreshed = (await this.store.loadOrRecoverJob(jobId)).record;
-    const runState = {
-      controller: new AbortController(),
-      paused: false,
-      canceled: false,
-      stopLiveCapture: false,
-      limiter: new TokenBucketLimiter(refreshed?.speedLimitBps || 0),
-      speedMeter: new SpeedMeter(3000),
-      inFlightBytes: new Map(),
-      keyCryptoCache: new Map(),
-      workerUrl: opts.workerUrl || '',
-      lastActivityAt: Date.now()
-    };
-    this._runs.set(jobId, runState);
-
+    if (this._runs.has(jobId) || this._startingJobs.has(jobId)) return;
+    this._startingJobs.add(jobId);
     try {
-      // After URL refresh, rebuild playlist/segment URLs for pending segments only
-      if (opts.refreshPlan || opts.newUrl) {
-        await this._refreshPendingSegmentUrls(jobId, runState.controller.signal);
+      await this.store.init();
+
+      const loaded = await this.store.loadOrRecoverJob(jobId);
+      if (!loaded.record) {
+        await callbacks.onError(jobId, {
+          state: JOB_STATES.FAILED,
+          errorCode: ERROR_CODES.STORAGE_CORRUPT,
+          errorMessage: 'Cannot resume segment job: journal and staged files missing'
+        });
+        return;
       }
-      await this._executeFromJournal(jobId, callbacks);
-      if (runState.paused && !runState.canceled && !runState.stopLiveCapture) {
-        const pausedRec = await this._transitionState(jobId, JOB_STATES.PAUSED);
-        this._emitSnapshot(pausedRec, callbacks);
+
+      if (loaded.record.state === JOB_STATES.DONE) {
+        this._emitSnapshot(loaded.record, callbacks);
+        return;
       }
-    } catch (err) {
-      await this._handleRunError(jobId, err, callbacks);
+
+      // Verify tail segments near crash/pause boundary before fetching remaining segments
+      await this.store.verifyTail(jobId, { tailCount: 4 });
+
+      if (opts.newUrl || opts.newAudioUrl || opts.headers || opts.connections || opts.speedLimitBps !== undefined) {
+        await this.store.journal.mutateJob(jobId, (cur) => {
+          if (opts.newUrl) {
+            cur.source.url = opts.newUrl;
+            if (cur.source.format) cur.source.format.url = opts.newUrl;
+          }
+          if (opts.newAudioUrl) {
+            if (cur.source.format) cur.source.format.audioUrl = opts.newAudioUrl;
+          }
+          if (opts.headers) cur.source.headers = { ...(cur.source.headers || {}), ...opts.headers };
+          if (opts.connections) cur.connections = Math.max(1, Math.min(MAX_SEGMENT_CONNECTIONS, opts.connections));
+          if (opts.speedLimitBps !== undefined) cur.speedLimitBps = Math.max(0, opts.speedLimitBps);
+          return cur;
+        });
+      }
+
+      const refreshed = (await this.store.loadOrRecoverJob(jobId)).record;
+      const runState = {
+        controller: new AbortController(),
+        paused: false,
+        canceled: false,
+        stopLiveCapture: false,
+        limiter: new TokenBucketLimiter(refreshed?.speedLimitBps || 0),
+        speedMeter: new SpeedMeter(3000),
+        inFlightBytes: new Map(),
+        keyCryptoCache: new Map(),
+        workerUrl: opts.workerUrl || '',
+        lastActivityAt: Date.now(),
+        backoffUntil: 0,
+        throttleStreak: 0,
+        activeLimit: Math.max(1, Math.min(MAX_SEGMENT_CONNECTIONS, refreshed?.connections || DEFAULT_SEGMENT_CONNECTIONS))
+      };
+      this._runs.set(jobId, runState);
+
+      try {
+        // After URL refresh, rebuild playlist/segment URLs for pending segments only
+        if (opts.refreshPlan || opts.newUrl) {
+          await this._refreshPendingSegmentUrls(jobId, runState.controller.signal);
+        }
+        await this._executeFromJournal(jobId, callbacks);
+        if (runState.paused && !runState.canceled && !runState.stopLiveCapture) {
+          const pausedRec = await this._transitionState(jobId, JOB_STATES.PAUSED);
+          this._emitSnapshot(pausedRec, callbacks);
+        }
+      } catch (err) {
+        await this._handleRunError(jobId, err, callbacks);
+      } finally {
+        this._runs.delete(jobId);
+      }
     } finally {
-      this._runs.delete(jobId);
+      this._startingJobs.delete(jobId);
     }
   }
 
@@ -1447,6 +1483,13 @@ export class SegmentDownloadEngine {
       }
 
       if (run.canceled || (run.paused && !run.stopLiveCapture)) return;
+
+      rec = (await this.store.loadOrRecoverJob(jobId)).record;
+      if (!rec) throw new DloaderError(ERROR_CODES.STORAGE_CORRUPT, 'Journal disappeared before segment verify');
+      if (rec.state === JOB_STATES.DONE) {
+        this._emitSnapshot(rec, callbacks);
+        return;
+      }
 
       // Full streaming CRC32 verification pass over all segments
       rec = await this._transitionState(jobId, JOB_STATES.VERIFYING);
@@ -1657,9 +1700,11 @@ export class SegmentDownloadEngine {
     let networkWaitPromise = null;
 
     const workerCount = Math.max(1, Math.min(rec.connections || DEFAULT_SEGMENT_CONNECTIONS, pendingQueue.length, MAX_SEGMENT_CONNECTIONS));
+    run.activeLimit = workerCount;
 
-    const worker = async () => {
+    const worker = async (workerIdx) => {
       while (!poolAc.signal.aborted && !fatalError) {
+        if (workerIdx >= run.activeLimit) return;
         if (networkWaitPromise) {
           await networkWaitPromise;
           continue;
@@ -1678,6 +1723,11 @@ export class SegmentDownloadEngine {
             await networkWaitPromise;
             continue;
           }
+          const sharedWait = run.backoffUntil - Date.now();
+          if (sharedWait > 0) {
+            await abortableSleep(sharedWait, poolAc.signal).catch(() => {});
+            continue;
+          }
 
           try {
             let bytes = await this._fetchBinary(
@@ -1689,6 +1739,7 @@ export class SegmentDownloadEngine {
               callbacks
             );
             if (poolAc.signal.aborted) return;
+            run.throttleStreak = 0;
 
             // Decrypt HLS AES-128-CBC if segment has a key
             if (segSpec.key && segSpec.key.method === 'AES-128' && segSpec.key.uri) {
@@ -1731,15 +1782,28 @@ export class SegmentDownloadEngine {
               return;
             }
 
-            // 429 / 503 with Retry-After
+            // 429 / 5xx: honour Retry-After, apply shared exponential backoff, and lower active connections
             if (err instanceof DloaderError && err.details?.throttled) {
               throttleWaits++;
+              run.throttleStreak++;
               if (throttleWaits > 8) {
                 fatalError = err;
                 poolAc.abort();
                 return;
               }
-              await abortableSleep(err.details.retryAfterMs || 2000, poolAc.signal).catch(() => {});
+              const nextLimit = Math.max(1, Math.floor(run.activeLimit / 2));
+              if (nextLimit < run.activeLimit) {
+                run.activeLimit = nextLimit;
+                const updatedConn = await this.store.journal.mutateJob(jobId, (cur) => {
+                  cur.connections = nextLimit;
+                  return cur;
+                }).catch(() => null);
+                if (updatedConn) this._emitSnapshot(updatedConn, callbacks);
+              }
+              const expMs = Math.min(30000, 600 * (2 ** Math.min(run.throttleStreak - 1, 5)));
+              const waitMs = err.details.retryAfterMs && err.details.retryAfterMs > 0 ? err.details.retryAfterMs : expMs;
+              run.backoffUntil = Math.max(run.backoffUntil, Date.now() + waitMs);
+              await abortableSleep(waitMs, poolAc.signal).catch(() => {});
               continue;
             }
 
@@ -1781,7 +1845,7 @@ export class SegmentDownloadEngine {
     };
 
     try {
-      await Promise.all(Array.from({ length: workerCount }, () => worker()));
+      await Promise.all(Array.from({ length: workerCount }, (_, idx) => worker(idx)));
     } finally {
       run.controller.signal.removeEventListener('abort', onRunAbort);
     }

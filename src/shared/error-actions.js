@@ -21,7 +21,7 @@ const TABLE = Object.freeze({
   url_expired: {
     title: 'URL expired',
     reason: 'The signed or session URL returned 403/410.',
-    action: 'Refresh URL to re-extract a link, then continue remaining chunks.',
+    action: 'Open the video page to continue — Dloader will refresh the link and resume only if the file matches.',
     primary: 'refresh'
   },
   validator_changed: {
@@ -57,7 +57,7 @@ const TABLE = Object.freeze({
   extractor_failed: {
     title: 'Extraction failed',
     reason: 'Could not obtain a fresh playable URL from the page or extractor.',
-    action: 'Open the video page, Rescan, then Refresh URL or Retry.',
+    action: 'Open the video page to continue, then click Refresh URL or Retry.',
     primary: 'refresh'
   },
   final_file_missing: {

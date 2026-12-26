@@ -102,6 +102,8 @@ export class OpfsStagingStore {
     );
     /** @type {Map<string, SyncAccessHandleLike>} */
     this._openRangeHandles = new Map();
+    /** @type {Map<string, Promise<SyncAccessHandleLike>>} */
+    this._openingRangeHandles = new Map();
   }
 
   /**
@@ -199,22 +201,32 @@ export class OpfsStagingStore {
     const existing = this._openRangeHandles.get(jobId);
     if (existing) return existing;
 
-    try {
-      const dir = await this.getJobDir(jobId, true);
-      const fh = await dir.getFileHandle(RANGE_PAYLOAD_FILENAME, { create: true });
-      const handle = await fh.createSyncAccessHandle();
-      if (opts.totalSize != null && opts.totalSize > 0) {
-        const currentSize = handle.getSize();
-        if (currentSize < opts.totalSize) {
-          handle.truncate(opts.totalSize);
-          handle.flush();
+    const inFlight = this._openingRangeHandles.get(jobId);
+    if (inFlight) return await inFlight;
+
+    const openPromise = (async () => {
+      try {
+        const dir = await this.getJobDir(jobId, true);
+        const fh = await dir.getFileHandle(RANGE_PAYLOAD_FILENAME, { create: true });
+        const handle = await fh.createSyncAccessHandle();
+        if (opts.totalSize != null && opts.totalSize > 0) {
+          const currentSize = handle.getSize();
+          if (currentSize < opts.totalSize) {
+            handle.truncate(opts.totalSize);
+            handle.flush();
+          }
         }
+        this._openRangeHandles.set(jobId, handle);
+        return handle;
+      } catch (err) {
+        throw classifyStorageError(err, `OPFS openRangeHandle failed (${jobId})`);
+      } finally {
+        this._openingRangeHandles.delete(jobId);
       }
-      this._openRangeHandles.set(jobId, handle);
-      return handle;
-    } catch (err) {
-      throw classifyStorageError(err, `OPFS openRangeHandle failed (${jobId})`);
-    }
+    })();
+
+    this._openingRangeHandles.set(jobId, openPromise);
+    return await openPromise;
   }
 
   /**

@@ -65,11 +65,12 @@
             <option value="16">16</option>
           </select>
         </label>
-        <label class="inline-flex items-center gap-2 h-8 text-[12px] text-ink-secondary">
-          <input id="mgr-auto-resume" type="checkbox" class="rounded border-line" />
+        <label class="inline-flex items-center gap-2 h-8 text-[12px] text-ink-secondary" title="Automatically resume downloads interrupted by a browser restart. Downloads you paused manually stay paused.">
+          <input id="mgr-auto-resume" type="checkbox" checked class="rounded border-line" />
           Auto-resume recovered
         </label>
       </div>
+      <p class="text-[11px] text-ink-muted">Close warnings show while this Manager tab or the video tab is open. Progress is saved on disk and resumes when you reopen the browser.</p>
       <canvas id="mgr-global-graph" class="dl-speed-graph w-full" width="760" height="56" role="img" aria-label="Global download speed graph"></canvas>
       <p class="text-[11px] text-ink-muted leading-snug">
         Files save to the browser’s default Downloads folder (Chrome/Firefox download settings). Staging stays in OPFS until handoff is confirmed.

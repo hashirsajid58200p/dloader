@@ -126,7 +126,7 @@ export async function runRecoveryPass(reason, deps) {
       continue;
     }
 
-    // User-paused jobs: keep host warm, do not re-flag as recovered
+    // User-paused jobs stay paused; previously-recovered non-user-paused jobs remain eligible for auto-resume
     if (status === 'paused' || state === JOB_STATES.PAUSED) {
       if (job.engine === 'browser') {
         hasUnfinishedWorkerJobs = true;
@@ -137,6 +137,9 @@ export async function runRecoveryPass(reason, deps) {
             // ignore
           }
         }
+      }
+      if (job.recovered && job.userPaused !== true) {
+        recoveredJobIds.push(job.id);
       }
       continue;
     }
@@ -201,9 +204,10 @@ export async function runRecoveryPass(reason, deps) {
         speedBps: 0,
         eta: 0,
         recovered: true,
+        userPaused: false,
         error: reason === 'host_respawn'
-          ? 'Engine host restarted — resume to continue'
-          : 'Recovered after browser restart — resume to continue',
+          ? 'Engine host restarted — resuming…'
+          : 'Recovered after browser restart — resuming…',
         errorCode: ''
       });
       recoveredJobIds.push(job.id);
@@ -243,11 +247,11 @@ export async function runRecoveryPass(reason, deps) {
     await deps.saveBanner(null);
   }
 
-  // Optional auto-resume (settings.auto_resume_recovered)
+  // Auto-resume recovered downloads by default unless user explicitly disabled `auto_resume_recovered`
   if (deps.getSettings && deps.autoResumeJob && recoveredJobIds.length > 0) {
     try {
       const settings = await deps.getSettings();
-      if (settings?.auto_resume_recovered) {
+      if (settings?.auto_resume_recovered !== false) {
         for (const id of recoveredJobIds) {
           await deps.autoResumeJob(id).catch(() => {});
         }

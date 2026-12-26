@@ -97,9 +97,20 @@ async function hasActiveWorkerJobs() {
 
 /**
  * Recovery pass invoked on browser startup, extension install/update, and engine host respawn.
- * Runs verifyTail, normalizes orphaned jobs to paused, checks final_file_missing, sets recovery banner.
+ * Serialized via `recoveryInFlight` so concurrent startup/installed/host_respawn triggers never
+ * race and double-resume the same job (e.g. Firefox temp-addon install + manager tab startup).
  */
+let recoveryInFlight = null;
+
 async function runRecoveryPass(reason = 'startup') {
+  if (recoveryInFlight) return await recoveryInFlight;
+  recoveryInFlight = _runRecoveryPassImpl(reason).finally(() => {
+    recoveryInFlight = null;
+  });
+  return await recoveryInFlight;
+}
+
+async function _runRecoveryPassImpl(reason = 'startup') {
   const result = await runRecoveryPassCore(reason, {
     listJobs,
     updateJob,
@@ -611,6 +622,7 @@ async function startDownloadJob({ media, format, tabId = null }) {
     engine: shouldUseNative ? 'native' : 'browser',
     status: 'downloading',
     state: 'downloading',
+    userPaused: false,
     progress: 0,
     speedBps: 0,
     eta: 0,
@@ -727,6 +739,8 @@ async function runBrowserDownloadJob(jobId, { media, format, filename, settings 
 async function resumeBrowserJob(jobId, opts = {}) {
   const job = await getJob(jobId);
   if (!job || job.engine === 'native') return { ok: false, error: 'Job not found or native' };
+  if (job.status === 'completed' || job.state === 'done') return { ok: true, jobId, alreadyDone: true };
+  if (startingJobIds.has(jobId)) return { ok: true, jobId, alreadyStarting: true };
 
   const settings = await getSettings();
   const needsRefresh =
@@ -819,6 +833,7 @@ async function resumeBrowserJob(jobId, opts = {}) {
     error: '',
     errorCode: '',
     recovered: false,
+    userPaused: false,
     lastActivityAt: Date.now()
   });
 
@@ -1415,7 +1430,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           } else {
             sendToEngineHost({ action: 'PAUSE_ENGINE_JOB', jobId: job.id }).catch(() => {});
           }
-          await updateJob(job.id, { status: 'paused', state: 'paused', speedBps: 0, eta: 0, error: '', recovered: false });
+          await updateJob(job.id, { status: 'paused', state: 'paused', speedBps: 0, eta: 0, error: '', recovered: false, userPaused: true });
         }
         sendResponse({ ok: true });
         return;
@@ -1450,7 +1465,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               )
             );
             if (resumed) {
-              await updateJob(job.id, { status: 'downloading', state: 'downloading', error: '', recovered: false });
+              await updateJob(job.id, { status: 'downloading', state: 'downloading', error: '', recovered: false, userPaused: false });
             } else {
               await updateJob(job.id, { status: 'error', state: 'failed', error: 'Companion offline — cannot resume' });
             }
