@@ -9,8 +9,9 @@ interface Props {
 }
 
 const { title, description, path = '/' } = Astro.props;
-const canonical = `https://dloader.app${path}`;
-const ogImage = 'https://dloader.app/images/og-dloader.png';
+const siteOrigin = (Astro.site?.toString() || 'https://hashirsajid58200p.github.io').replace(/\/$/, '');
+const canonical = `${siteOrigin}${path}`;
+const ogImage = `${siteOrigin}/images/og-dloader.png`;
 const githubHref = 'https://github.com/hashirsajid58200p/dloader';
 
 const navItems = [
@@ -24,7 +25,7 @@ const navItems = [
 const structuredData = {
   '@context': 'https://schema.org',
   '@type': 'SoftwareApplication',
-  name: 'Dloader',
+  name: 'Dloader: Video Downloader with Resume',
   applicationCategory: 'BrowserApplication',
   operatingSystem: 'Chrome, Edge, Brave, Firefox 128+',
   softwareVersion: '0.1.0',
@@ -34,8 +35,8 @@ const structuredData = {
     priceCurrency: 'USD',
   },
   description,
-  url: 'https://dloader.app/',
-  downloadUrl: 'https://dloader.app/download',
+  url: `${siteOrigin}/`,
+  downloadUrl: `${siteOrigin}/download`,
 };
 ---
 

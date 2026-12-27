@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "Dloader — Video Downloader",
+  "name": "Dloader: Video Downloader with Resume",
   "short_name": "Dloader",
   "version": "0.1.0",
-  "description": "Video downloader with durable resume for Chrome and Firefox. Save direct MP4/WebM, HLS, and DASH streams you have the right to download.",
+  "description": "Video downloader with durable resume for Chrome & Firefox. Save direct MP4/WebM, HLS, and DASH streams you have the right to save.",
   "permissions": [
     "storage",
     "unlimitedStorage",

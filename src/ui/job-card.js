@@ -272,7 +272,7 @@ export function renderJobCard(job, opts = {}) {
     prioWrap.className = 'inline-flex items-center gap-1.5';
     prioWrap.textContent = 'Priority';
     const prioSelect = document.createElement('select');
-    prioSelect.className = 'h-7 bg-raised border border-line rounded px-1.5 text-[11px] text-ink';
+    prioSelect.className = 'h-7 min-w-[86px] bg-raised border border-line rounded py-0 pl-2 pr-7 text-[11px] text-ink';
     prioSelect.setAttribute('aria-label', 'Queue priority');
     prioSelect.dataset.control = 'priority';
     for (const opt of [

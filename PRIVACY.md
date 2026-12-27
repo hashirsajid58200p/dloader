@@ -1,7 +1,7 @@
 # Privacy Policy — Dloader
 
 **Effective Date:** December 27, 2026  
-**Extension:** Dloader — Video Downloader  
+**Extension:** Dloader: Video Downloader with Resume  
 **Developer:** Hashir Sajid  
 **Source Code:** https://github.com/hashirsajid58200p/dloader
 

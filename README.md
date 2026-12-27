@@ -151,6 +151,8 @@ Hard VM power-loss protocol: [`docs/testing/POWER_LOSS.md`](./docs/testing/POWER
 | :--- | :--- |
 | [`docs/BASELINE.md`](./docs/BASELINE.md) | Real-world public stream &amp; site verification table |
 | [`docs/store-build.md`](./docs/store-build.md) | Store build packaging &amp; permission justifications |
+| [`docs/RELEASE_CHECKLIST.md`](./docs/RELEASE_CHECKLIST.md) | Store audit, listing copy, screenshots, and submission checklist |
+| [`docs/BETA_TEST_GUIDE.md`](./docs/BETA_TEST_GUIDE.md) | 2-week / 10-person beta test plan and exit criteria |
 | [`docs/architecture.md`](./docs/architecture.md) | Journal, write ordering, state machine, recovery pass |
 | [`docs/browsers.md`](./docs/browsers.md) | Browser verification status and known gaps |
 | [`docs/testing/POWER_LOSS.md`](./docs/testing/POWER_LOSS.md) | Manual VM power-cut test protocol |
