@@ -64,25 +64,193 @@ export function sanitizeFilename(title, qualityLabel = '', ext = 'mp4') {
   return `${base}${suffix}.${cleanExt}`;
 }
 
-export function qualityRank(height, bandwidth = 0, hasVideo = true) {
-  if (!hasVideo) return -1000000 + (bandwidth || 0);
-  return (height || 0) * 10000 + Math.floor((bandwidth || 0) / 1000);
+export function qualityRank(height, bandwidth = 0, hasVideo = true, fps = 0, isConverted = false) {
+  if (!hasVideo) {
+    // Original audio ALWAYS sorts strictly ahead of converted (MP3) audio
+    const base = isConverted ? -2000000 : -1000000;
+    return base + Math.min(999999, Number(bandwidth) || 0);
+  }
+  const h = Number(height) || 0;
+  const f = Number(fps) || 0;
+  const bw = Number(bandwidth) || 0;
+  return h * 1000000 + Math.round(f) * 1000 + Math.min(999, Math.floor(bw / 10000));
 }
 
-export function resolutionToLabel(height, width) {
-  const h = Number(height) || 0;
-  if (h >= 2160) return '2160p 4K';
-  if (h >= 1440) return '1440p';
-  if (h >= 1080) return '1080p';
-  if (h >= 720) return '720p';
-  if (h >= 540) return '540p';
-  if (h >= 480) return '480p';
-  if (h >= 360) return '360p';
-  if (h >= 240) return '240p';
+export function resolutionToLabel(height, width = 0) {
+  const h = Math.round(Number(height) || 0);
+  if (h >= 4320) return `${h}p 8K`;
+  if (h >= 2160) return `${h}p 4K`;
   if (h > 0) return `${h}p`;
-  if (width >= 1920) return '1080p';
-  if (width >= 1280) return '720p';
-  return 'Auto';
+  const w = Math.round(Number(width) || 0);
+  if (w >= 3840) return '2160p 4K';
+  if (w >= 2560) return '1440p';
+  if (w >= 1920) return '1080p';
+  if (w >= 1280) return '720p';
+  if (w >= 854) return '480p';
+  if (w >= 640) return '360p';
+  return 'Original';
+}
+
+export function parseFrameRate(raw) {
+  if (raw == null || raw === '') return 0;
+  if (typeof raw === 'number') return Number.isFinite(raw) && raw > 0 ? Math.round(raw * 100) / 100 : 0;
+  const s = String(raw).trim();
+  const frac = /^(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)$/.exec(s);
+  if (frac) {
+    const num = Number.parseFloat(frac[1]);
+    const den = Number.parseFloat(frac[2]);
+    if (den > 0 && Number.isFinite(num / den) && num > 0) {
+      return Math.round((num / den) * 100) / 100;
+    }
+    return 0;
+  }
+  const n = Number.parseFloat(s);
+  return Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : 0;
+}
+
+export function formatFpsLabel(fps) {
+  const n = Number(fps) || 0;
+  if (!Number.isFinite(n) || n <= 0) return '';
+  return `${Math.round(n)}fps`;
+}
+
+export function formatCodecLabel(codecs = '', mime = '', kind = 'auto') {
+  const low = `${String(codecs || '')} ${String(mime || '')}`.toLowerCase();
+  const videoCodec =
+    low.includes('av01') || low.includes('av1')
+      ? 'AV1'
+      : low.includes('vp09') || low.includes('vp9')
+        ? 'VP9'
+        : low.includes('vp08') || low.includes('vp8')
+          ? 'VP8'
+          : low.includes('hev1') || low.includes('hvc1') || low.includes('hevc') || low.includes('h.265')
+            ? 'H.265'
+            : low.includes('avc1') || low.includes('avc3') || low.includes('h264') || low.includes('h.264')
+              ? 'H.264'
+              : low.includes('theora')
+                ? 'Theora'
+                : '';
+  const audioCodec =
+    low.includes('opus')
+      ? 'Opus'
+      : low.includes('mp4a') || low.includes('aac')
+        ? 'AAC'
+        : low.includes('vorbis')
+          ? 'Vorbis'
+          : low.includes('ec-3') || low.includes('ec3')
+            ? 'EC-3'
+            : low.includes('ac-3') || low.includes('ac3')
+              ? 'AC-3'
+              : low.includes('flac')
+                ? 'FLAC'
+                : low.includes('mp3') || low.includes('audio/mpeg')
+                  ? 'MP3'
+                  : '';
+
+  if (kind === 'video') return videoCodec;
+  if (kind === 'audio') return audioCodec;
+  return videoCodec || audioCodec || '';
+}
+
+export function formatBitrateKbps(bps) {
+  const n = Number(bps) || 0;
+  if (!Number.isFinite(n) || n <= 0) return '';
+  return `${Math.round(n / 1000)}k`;
+}
+
+export function isConvertedAudioFormat(fmt) {
+  if (!fmt) return false;
+  if (fmt.isConverted === true) return true;
+  return fmt.protocol === 'mp3' || fmt.protocol === 'native_mp3';
+}
+
+const STANDARD_MP3_TIERS = [320000, 192000, 128000, 96000, 64000];
+
+/**
+ * Build converted MP3 format options that NEVER exceed the source audio bitrate.
+ * When source bitrate is unknown (0), caps conservatively at 128 kbps.
+ */
+export function buildConvertedMp3Formats(source, { duration = 0, maxOptions = 2 } = {}) {
+  if (!source) return [];
+  const srcUrl = source.audioUrl || source.url;
+  if (!srcUrl) return [];
+
+  const sourceBitrate = Number(source.audioBitrate || source.bitrate || source.bandwidth || 0) || 0;
+  let tiers;
+  if (sourceBitrate > 0) {
+    // Allow small 8 kbps framing tolerance (e.g. 129.8k AAC allows 128k MP3, never 192k or 320k)
+    tiers = STANDARD_MP3_TIERS.filter((t) => t <= sourceBitrate + 8000);
+    if (tiers.length === 0) tiers = [64000];
+  } else {
+    // Unknown source audio bitrate — do not guess high bitrates like 192k/320k
+    tiers = [128000];
+  }
+
+  return tiers.slice(0, Math.max(1, maxOptions)).map((tier) => {
+    const kbps = Math.round(tier / 1000);
+    return {
+      id: createId('fmt'),
+      url: srcUrl,
+      audioUrl: null,
+      height: 0,
+      width: 0,
+      bandwidth: tier,
+      mp3Bitrate: tier,
+      codec: 'MP3',
+      tier: 'Converted',
+      label: `MP3 · ${kbps}k (Converted)`,
+      ext: 'mp3',
+      protocol: 'mp3',
+      isOriginal: false,
+      isConverted: true,
+      hasVideo: false,
+      hasAudio: true,
+      sizeBytes: 0,
+      estimatedBytes: duration > 0 ? Math.round((duration * tier) / 8) : 0
+    };
+  });
+}
+
+export function formatQualityMeta(fmt) {
+  if (!fmt) return '';
+  const parts = [];
+  const extUpper = (fmt.ext || (fmt.hasVideo === false ? 'm4a' : 'mp4')).toUpperCase();
+  const codec = fmt.codec || formatCodecLabel(fmt.codecs || '', fmt.mime || '', fmt.hasVideo === false ? 'audio' : 'video');
+  parts.push(extUpper);
+  if (codec && codec.toUpperCase() !== extUpper) {
+    parts.push(codec);
+  }
+  if (fmt.hasVideo !== false) {
+    const fpsStr = formatFpsLabel(fmt.fps);
+    if (fpsStr) parts.push(fpsStr);
+  } else {
+    const isConv = isConvertedAudioFormat(fmt);
+    if (isConv) {
+      if (!/converted/i.test(fmt.label || '')) parts.push('Converted');
+    } else if (fmt.isOriginal || fmt.tier === 'Original') {
+      if (!/original/i.test(fmt.label || '')) parts.push('Original');
+    }
+    const kbps = formatBitrateKbps(fmt.mp3Bitrate || fmt.bandwidth);
+    if (kbps && !(fmt.label || '').toLowerCase().includes(kbps.toLowerCase())) {
+      parts.push(kbps);
+    }
+  }
+  const exactBytes = Number(fmt.sizeBytes) || 0;
+  const estBytes = Number(fmt.estimatedBytes) || 0;
+  if (exactBytes > 0) {
+    parts.push(formatBytes(exactBytes));
+  } else if (estBytes > 0) {
+    parts.push(`~${formatBytes(estBytes)}`);
+  }
+  return parts.filter(Boolean).join(' · ');
+}
+
+export function sortMediaFormats(list) {
+  return [...(list || [])].sort(
+    (a, b) =>
+      qualityRank(b.height, b.bandwidth, b.hasVideo !== false, b.fps || 0, isConvertedAudioFormat(b)) -
+      qualityRank(a.height, a.bandwidth, a.hasVideo !== false, a.fps || 0, isConvertedAudioFormat(a))
+  );
 }
 
 export function formatEta(secs) {
@@ -173,7 +341,24 @@ export function isIgnoredMediaUrl(url, skipAdVideos = true) {
     '/ad/',
     '/ads/',
     'ad_break',
-    'adunit'
+    'adunit',
+    'pubmatic.com',
+    'rubiconproject.com',
+    'openx.net',
+    'amazon-adsystem.com',
+    'criteo.com',
+    'fwmrm.net',
+    'freewheel.tv',
+    'doubleverify.com',
+    'moatads.com',
+    'adsystem.',
+    'oad=',
+    'adformat=',
+    'ctier=l',
+    '/bumper',
+    'blank.mp4',
+    'spacer.mp4',
+    'pixel.mp4'
   ];
   return adPatterns.some((p) => lower.includes(p));
 }

@@ -4,7 +4,7 @@
 // Zero DOMParser dependency so it runs identically in Service Workers, Dedicated Workers, and Node.js.
 
 import { DloaderError, ERROR_CODES } from '../shared/errors.js';
-import { qualityRank, resolutionToLabel } from '../shared/schema.js';
+import { formatCodecLabel, parseFrameRate, qualityRank, resolutionToLabel } from '../shared/schema.js';
 
 /**
  * @typedef {{ start: number, end: number }} ByteRangeSpec
@@ -46,6 +46,7 @@ import { qualityRank, resolutionToLabel } from '../shared/schema.js';
  *   height: number,
  *   bandwidth: number,
  *   codecs: string,
+ *   codec: string,
  *   fps: number,
  *   label: string,
  *   ext: string,
@@ -74,6 +75,7 @@ import { qualityRank, resolutionToLabel } from '../shared/schema.js';
  *   codecs: string,
  *   width: number,
  *   height: number,
+ *   fps: number,
  *   bandwidth: number,
  *   ext: string,
  *   addressing: 'template' | 'list' | 'base' | 'baseurl',
@@ -248,6 +250,8 @@ export function parseHlsManifest(text, baseUrl) {
     const subtitles = [];
     /** @type {HlsVariantSpec[]} */
     const variants = [];
+    /** @type {Array<{ url: string, label: string, ext: string, protocol: string, hasVideo: boolean, hasAudio: boolean, bandwidth: number, codecs: string, codec: string, isOriginal: boolean, isConverted: boolean }>} */
+    const streamAudioVariants = [];
 
     // Pass 1: collect all #EXT-X-MEDIA audio/subtitle groups first so #EXT-X-STREAM-INF
     // lines that appear earlier in the manifest (valid RFC 8216, e.g. Apple fMP4) still resolve audio.
@@ -301,9 +305,29 @@ export function parseHlsManifest(text, baseUrl) {
         }
         const bandwidth = Number.parseInt(attrs.BANDWIDTH || attrs['AVERAGE-BANDWIDTH'] || '0', 10) || 0;
         const codecs = attrs.CODECS || '';
+        const videoCodec = formatCodecLabel(codecs, '', 'video');
+        const audioCodec = formatCodecLabel(codecs, '', 'audio');
+        const isAudioOnlyStreamInf = height === 0 && width === 0 && !videoCodec && Boolean(audioCodec);
+        if (isAudioOnlyStreamInf) {
+          streamAudioVariants.push({
+            url: nextUri,
+            label: `Original Audio (${Math.round(bandwidth / 1000) || 128}k)`,
+            ext: audioCodec === 'Opus' ? 'webm' : 'm4a',
+            protocol: 'hls',
+            hasVideo: false,
+            hasAudio: true,
+            bandwidth,
+            codecs,
+            codec: audioCodec || 'AAC',
+            isOriginal: true,
+            isConverted: false
+          });
+          continue;
+        }
         const audioGroupId = attrs.AUDIO || '';
         const groupAudios = audioGroups.get(audioGroupId) || [];
         const preferredAudio = groupAudios.find((a) => a.isDefault) || groupAudios[0] || null;
+        const fps = parseFrameRate(attrs['FRAME-RATE'] || '');
 
         variants.push({
           url: nextUri,
@@ -312,7 +336,8 @@ export function parseHlsManifest(text, baseUrl) {
           height,
           bandwidth,
           codecs,
-          fps: Number.parseFloat(attrs['FRAME-RATE'] || '0') || 0,
+          codec: videoCodec || formatCodecLabel(codecs, '', 'auto'),
+          fps,
           label: resolutionToLabel(height, width),
           ext: 'mp4',
           protocol: 'hls',
@@ -337,7 +362,8 @@ export function parseHlsManifest(text, baseUrl) {
     /** @type {Map<string, HlsVariantSpec>} */
     const dedup = new Map();
     for (const v of variants) {
-      const key = v.height ? `${v.height}p` : `${v.bandwidth}`;
+      const fpsBucket = v.fps >= 50 ? '60' : (v.fps > 0 ? String(Math.round(v.fps)) : '0');
+      const key = v.height ? `${v.height}p_${fpsBucket}` : `${v.bandwidth}`;
       const prev = dedup.get(key);
       if (!prev) {
         dedup.set(key, v);
@@ -354,10 +380,10 @@ export function parseHlsManifest(text, baseUrl) {
     const sorted = drmProtected
       ? []
       : Array.from(dedup.values()).sort(
-          (a, b) => qualityRank(b.height, b.bandwidth, true) - qualityRank(a.height, a.bandwidth, true)
+          (a, b) => qualityRank(b.height, b.bandwidth, true, b.fps) - qualityRank(a.height, a.bandwidth, true, a.fps)
         );
 
-    /** @type {Array<{ url: string, label: string, ext: string, protocol: string, hasVideo: boolean, hasAudio: boolean, bandwidth: number }>} */
+    /** @type {Array<{ url: string, label: string, ext: string, protocol: string, hasVideo: boolean, hasAudio: boolean, bandwidth: number, codecs?: string, codec: string, isOriginal: boolean, isConverted: boolean }>} */
     const audioTracks = [];
     if (!drmProtected) {
       for (const list of audioGroups.values()) {
@@ -365,14 +391,24 @@ export function parseHlsManifest(text, baseUrl) {
           if (!audioTracks.some((x) => x.url === a.url)) {
             audioTracks.push({
               url: a.url,
-              label: `Audio (${a.name})`,
+              label: `Original Audio (${a.name})`,
               ext: 'm4a',
               protocol: 'hls',
               hasVideo: false,
               hasAudio: true,
-              bandwidth: 128000
+              bandwidth: 128000,
+              codec: 'AAC',
+              isOriginal: true,
+              isConverted: false
             });
           }
+        }
+      }
+      if (streamAudioVariants.length > 0) {
+        streamAudioVariants.sort((a, b) => (b.bandwidth || 0) - (a.bandwidth || 0));
+        const bestAudioStream = streamAudioVariants[0];
+        if (!audioTracks.some((x) => x.url === bestAudioStream.url)) {
+          audioTracks.push(bestAudioStream);
         }
       }
     }
@@ -799,6 +835,7 @@ export function parseDashManifest(xmlText, baseUrl) {
       const adaptMime = getXmlAttr(adaptAttrs, 'mimeType').toLowerCase();
       const adaptContentType = getXmlAttr(adaptAttrs, 'contentType').toLowerCase();
       const adaptCodecs = getXmlAttr(adaptAttrs, 'codecs');
+      const adaptFrameRate = parseFrameRate(getXmlAttr(adaptAttrs, 'frameRate') || getXmlAttr(adaptAttrs, 'maxFrameRate'));
       const adaptBaseRel = extractDirectBaseUrl(adaptBody);
       const adaptBase = adaptBaseRel ? resolveUrl(periodBase, adaptBaseRel) : periodBase;
 
@@ -821,6 +858,7 @@ export function parseDashManifest(xmlText, baseUrl) {
         const width = Number.parseInt(getXmlAttr(repAttrs, 'width') || '0', 10) || 0;
         const height = Number.parseInt(getXmlAttr(repAttrs, 'height') || '0', 10) || 0;
         const codecs = getXmlAttr(repAttrs, 'codecs') || adaptCodecs;
+        const fps = parseFrameRate(getXmlAttr(repAttrs, 'frameRate')) || adaptFrameRate;
 
         const isAudio = mime.startsWith('audio/') || adaptContentType === 'audio';
         const isVideo = !isAudio && (mime.startsWith('video/') || adaptContentType === 'video' || height > 0);
@@ -1020,6 +1058,7 @@ export function parseDashManifest(xmlText, baseUrl) {
             codecs,
             width,
             height,
+            fps,
             bandwidth,
             ext: mime.includes('webm') ? 'webm' : (isAudio ? 'm4a' : 'mp4'),
             addressing,
@@ -1034,29 +1073,32 @@ export function parseDashManifest(xmlText, baseUrl) {
   }
 
   const videoTracks = Array.from(videoTrackMap.values()).sort(
-    (a, b) => qualityRank(b.height, b.bandwidth, true) - qualityRank(a.height, a.bandwidth, true)
+    (a, b) => qualityRank(b.height, b.bandwidth, true, b.fps) - qualityRank(a.height, a.bandwidth, true, a.fps)
   );
   const audioTracks = Array.from(audioTrackMap.values()).sort((a, b) => b.bandwidth - a.bandwidth);
   const bestAudio = audioTracks[0] || null;
 
-  // Deduplicate formats by height keeping highest bandwidth (for UI & sniffer compatibility)
+  // Deduplicate formats by exact height + fps bucket keeping highest bandwidth
   /** @type {Map<string, DashTrackSpec>} */
   const byHeight = new Map();
   for (const v of videoTracks) {
-    const key = v.height ? `${v.height}p` : `${v.bandwidth}`;
+    const fpsBucket = v.fps >= 50 ? '60' : (v.fps > 0 ? String(Math.round(v.fps)) : '0');
+    const key = v.height ? `${v.height}p_${fpsBucket}` : `${v.bandwidth}`;
     const prev = byHeight.get(key);
     if (!prev || v.bandwidth > prev.bandwidth) byHeight.set(key, v);
   }
 
   const totalDuration = mpdDuration || Math.max(0, ...videoTracks.map((t) => t.duration));
 
+  /** @type {Array<Record<string, any>>} */
   const formats = Array.from(byHeight.values())
-    .sort((a, b) => qualityRank(b.height, b.bandwidth, true) - qualityRank(a.height, a.bandwidth, true))
+    .sort((a, b) => qualityRank(b.height, b.bandwidth, true, b.fps) - qualityRank(a.height, a.bandwidth, true, a.fps))
     .map((v) => {
       const isSingleFile =
         (v.addressing === 'baseurl' || v.addressing === 'base') &&
         v.segments.length === 1 &&
         (!bestAudio || ((bestAudio.addressing === 'baseurl' || bestAudio.addressing === 'base') && bestAudio.segments.length === 1));
+      const cleanCodec = formatCodecLabel(v.codecs, v.mime, 'video') || formatCodecLabel(v.codecs, v.mime, 'auto');
 
       if (isSingleFile) {
         return {
@@ -1066,8 +1108,10 @@ export function parseDashManifest(xmlText, baseUrl) {
           audioRepresentationId: bestAudio ? bestAudio.id : null,
           width: v.width,
           height: v.height,
+          fps: v.fps || 0,
           bandwidth: v.bandwidth,
           codecs: v.codecs,
+          codec: cleanCodec,
           label: resolutionToLabel(v.height, v.width),
           ext: v.ext === 'webm' ? 'webm' : 'mp4',
           protocol: bestAudio ? 'split' : 'direct',
@@ -1087,8 +1131,10 @@ export function parseDashManifest(xmlText, baseUrl) {
         audioRepresentationId: bestAudio ? bestAudio.id : null,
         width: v.width,
         height: v.height,
+        fps: v.fps || 0,
         bandwidth: v.bandwidth,
         codecs: v.codecs,
+        codec: cleanCodec,
         label: resolutionToLabel(v.height, v.width),
         ext: v.ext === 'webm' ? 'webm' : 'mp4',
         protocol: 'dash',
@@ -1102,6 +1148,7 @@ export function parseDashManifest(xmlText, baseUrl) {
 
   if (bestAudio) {
     const audioSingleFile = (bestAudio.addressing === 'baseurl' || bestAudio.addressing === 'base') && bestAudio.segments.length === 1;
+    const audioCodec = formatCodecLabel(bestAudio.codecs, bestAudio.mime, 'audio') || 'AAC';
     formats.push({
       url: audioSingleFile ? bestAudio.segments[0].url : baseUrl,
       audioUrl: null,
@@ -1109,11 +1156,15 @@ export function parseDashManifest(xmlText, baseUrl) {
       audioRepresentationId: null,
       width: 0,
       height: 0,
+      fps: 0,
       bandwidth: bestAudio.bandwidth,
       codecs: bestAudio.codecs,
-      label: 'Audio',
+      codec: audioCodec,
+      label: 'Original Audio',
       ext: bestAudio.ext,
       protocol: audioSingleFile ? 'direct' : 'dash',
+      isOriginal: true,
+      isConverted: false,
       hasVideo: false,
       hasAudio: true,
       estimatedBytes: totalDuration && bestAudio.bandwidth ? Math.round((totalDuration * bestAudio.bandwidth) / 8) : 0

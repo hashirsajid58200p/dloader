@@ -7,6 +7,7 @@ import {
   formatBytes,
   formatDuration,
   formatEta,
+  formatQualityMeta,
   formatSpeed
 } from '../shared/schema.js';
 import { isJobStorageChange, listJobs } from '../shared/storage.js';
@@ -465,17 +466,14 @@ function renderVideos() {
       left.className = 'flex items-center gap-2 min-w-0 flex-1 tabular-nums';
 
       const label = document.createElement('span');
-      label.className = 'text-[12px] font-medium text-ink leading-none whitespace-nowrap w-[62px] shrink-0';
-      label.textContent = fmt.label || 'Auto';
-
-      const metaParts = [(fmt.ext || 'mp4').toUpperCase()];
-      if (fmt.fps >= 50) metaParts.push(`${Math.round(fmt.fps)}fps`);
-      const sizeStr = formatBytes(fmt.sizeBytes || fmt.estimatedBytes);
-      if (sizeStr) metaParts.push(sizeStr);
+      label.className = 'text-[12px] font-medium text-ink leading-none whitespace-nowrap min-w-[62px] max-w-[140px] truncate shrink-0';
+      label.title = fmt.label || 'Original';
+      label.textContent = fmt.label || 'Original';
 
       const metaText = document.createElement('span');
       metaText.className = 'text-[11px] text-ink-muted font-mono leading-none truncate';
-      metaText.textContent = metaParts.join(' · ');
+      metaText.textContent = formatQualityMeta(fmt);
+      metaText.title = metaText.textContent;
 
       left.append(label, metaText);
 

@@ -78,3 +78,37 @@ In accordance with Rule 7, the following were **not** run in Phase 0 and remain 
 - **OS reboot, system sleep/wake, disk-full, and 24-hour-later resume:** Deferred to Phase 2 chaos & reliability testing.
 - **Authenticated / user-interaction playback on Archive.org, Vimeo, TED, Dailymotion:** Passive page load in headless Chromium emitted zero media requests; manual click-through inside cross-origin player iframes was not exercised.
 - **Large (>1 GB) real-world files:** Largest real file downloaded and decode-verified in Phase 0 was `T11` (`36.63 MB`, 10m34s) and `T10` (`53.96 MB` downloaded → `27.87 MB` output).
+
+
+---
+
+## 5. Phase 1–3 Re-Test & Improved Baseline (2026-12-27)
+
+Re-tested live in Chromium (`dist/chrome` built from `phase-3-detection-quality`) after Phase 1 (verification/A-V sync/DRM refusal), Phase 2 (resume/backoff/low-overhead), and Phase 3 (exact qualities, fps/codec/estimated size, original-first audio & source-capped converted MP3, dedup/ads/tiny clips, SPA nav, page-script message validation):
+
+| ID | Target | Phase 0 Result | Phase 1–3 Verified Result |
+|---|---|---|---|
+| `T06` | Apple BipBop fMP4 HLS | Silent broken file (no audio), dup `360p`, `MP3 192k` first | **FIXED:** `1080p/720p/540p (60fps H.264)`, `432p/360p/270p (30fps H.264)` (zero dup labels), `Original Audio (English, AAC 128k)` listed FIRST before `MP3 · 128k (Converted)`; Phase 1 live download verified `600.08s`, `h264+aac`, `decodeOk=true`. |
+| `T11` | Akamai BBB DASH `SegmentTemplate` | Dup `360p`, missing fps/codec | **FIXED:** 8 distinct qualities `2160p 4K` → `180p` including separate `432p` & `360p`, all with `30fps`, `H.264`, and estimated sizes (`1.1 GB` → `43.4 MB`), plus `Original Audio (AAC)`. |
+| `T14` | ITEC DASH `SegmentList` | Silent unplayable MP4 (`moov` missing) | **FIXED (Phase 1):** `<SegmentBase><Initialization>` inherited; live download verified `9.47 MB`, `596.46s`, `decodeOk=true`. |
+| `T16b` | Unified Streaming Live HLS (`scte35.isml/.m3u8`) | **Not detected (0)** | **FIXED:** Detected `720p (25fps H.264)` + `Original Audio (150k AAC)` first + `MP3 · 128k (Converted)`; audio-only `#EXT-X-STREAM-INF` variants no longer emit bogus `Auto` video rows. |
+| `T17` | PeerTube (`video.blender.org`) | `480p` MP4 + `MP3 192k` | Detected `480p` MP4 + `MP3 · 128k (Converted)` (passive load only exposes 480p `<video>` / `VideoObject`; full HLS ladder requires playback start). |
+| `T18` | Internet Archive (`BigBuckBunny_124`) | **Not detected (0)** | **FIXED:** Detected `720p` MP4 + `MP3 · 128k (Converted)` passively via standard Schema.org / OpenGraph metadata. |
+| `T22` | YouTube Short (`jNQXAC9IVRw`) | `MP3 320k` / `192k` upsampled from 128k AAC, listed before M4A | **FIXED:** `240p` & `144p` (`15fps H.264`, exact byte sizes); `M4A Original` (`AAC 130k`) listed FIRST; only `MP3 · 128k (Converted)` offered (never exceeds source bitrate). |
+| `T23` | Widevine DRM (`angel-one-widevine`) | **Did not refuse DRM** (downloaded 4.55 MB ciphertext) | **FIXED (Phase 1):** `isDrm=true`, `formats=0`, `startRefused=true`, 0 bytes downloaded. |
+| `T08` | Unified Streaming AES-128 (`tears-of-steel-aes`) | Stuck in `waiting_network` after pause/resume | **STILL FAILING on live CDN pause/resume:** Detected cleanly, downloaded `203 KB`, then after pause+resume entered `waiting_network` on `demo.unified-streaming.com` (CORS/origin interaction with wildcard `Access-Control-Allow-Origin: *` + `credentials: 'include'` on worker resume). Logged honestly as still open. |
+| Local Chrome | Hostile page `postMessage` attack | Unvalidated `postMessage` & open Shadow DOM | **PASS:** 0 downloads started, 0 jobs created, 0 malicious media injected; closed Shadow DOM + `isTrusted` + sender authorization. |
+| Local Chrome | SPA `history.pushState` navigation | Only YouTube `yt-navigate-*` handled | **PASS:** `/spa/video-1` → `/spa/video-2` cleared stale video 1 and detected video 2 cleanly. |
+| Local Chrome | Ad container + 2s tiny clip + real video | Tiny clips & DOM ad videos leaked via `webRequest` | **PASS:** Only `real-feature.mp4` surfaced (`blockedTiny2s=true`, `blockedAdSpot=true`). |
+
+---
+
+## 6. Unsupported & Limited Sites (Honest Status)
+
+In accordance with the reliability policy, Dloader does **not** claim support where browser/platform limits prevent reliable downloads:
+
+- **DRM-protected streams (Widevine, PlayReady, FairPlay, SAMPLE-AES / EME — e.g. Netflix, Disney+, Prime Video, Spotify, `T23`):** Permanently unsupported. Dloader detects DRM and refuses downloads with 0 bytes fetched.
+- **YouTube (`T22b` and PO-token / SABR / encrypted-signature videos):** Unreliable in a pure MV3 extension because MV3 forbids executing remotely fetched player JS and cannot solve PO tokens or SABR streams. YouTube code, hosts, and wording will be removed completely from the Store build in Phase 5.
+- **Click-to-play / cross-origin iframe embeds (`T19` Vimeo, `T20` TED) without passive `<video>` or open metadata:** Not detected until the user starts playback inside the embedded player so the browser requests the media stream; private/tokenized streams may expire or require authentication.
+- **Upstream broken or deleted media (`T16` Akamai 404 playlist, `T21` deleted Dailymotion 404 video):** Fails honestly with the upstream HTTP/status error.
+- **Slow/rate-limited or wildcard-CORS-strict CDNs (`T08` pause/resume on `demo.unified-streaming.com`, `T13` 730-segment Unified Streaming DASH):** May stall or fail to resume mid-stream depending on server CORS/connection rules; listed honestly above until fixed.

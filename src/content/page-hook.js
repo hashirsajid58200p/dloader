@@ -227,11 +227,31 @@
     const fbSd = obj.browser_native_sd_url || obj.playable_url;
     if (fbHd || fbSd) {
       const formats = [];
+      const knownH = Number(obj.original_height || obj.height || 0) || 0;
+      const knownW = Number(obj.original_width || obj.width || 0) || 0;
       if (fbHd) {
-        formats.push({ url: fbHd, height: 1080, label: '1080p', ext: 'mp4', protocol: 'direct', hasVideo: true, hasAudio: true });
+        formats.push({
+          url: fbHd,
+          height: knownH,
+          width: knownW,
+          label: knownH ? resolutionLabel(knownH) : 'HD',
+          ext: 'mp4',
+          protocol: 'direct',
+          hasVideo: true,
+          hasAudio: true
+        });
       }
       if (fbSd && fbSd !== fbHd) {
-        formats.push({ url: fbSd, height: 480, label: '480p', ext: 'mp4', protocol: 'direct', hasVideo: true, hasAudio: true });
+        formats.push({
+          url: fbSd,
+          height: 0,
+          width: 0,
+          label: 'SD',
+          ext: 'mp4',
+          protocol: 'direct',
+          hasVideo: true,
+          hasAudio: true
+        });
       }
       if (formats.length > 0) {
         const id = obj.id || obj.video_id || (fbHd || fbSd).slice(-24);
@@ -284,7 +304,7 @@
     };
   }
 
-  // Notify isolated script cleanly on YouTube SPA route changes
+  // Notify isolated script cleanly on SPA route changes across ALL matched sites
   let lastHref = window.location.href;
   function notifyRouteChange() {
     if (window.location.href !== lastHref) {
@@ -292,6 +312,29 @@
       emit(MSG_ROUTE, { url: lastHref, videoId: getCurrentYoutubeVideoId() });
     }
   }
+
+  try {
+    const origPushState = history.pushState;
+    if (typeof origPushState === 'function') {
+      history.pushState = function (...args) {
+        const res = origPushState.apply(this, args);
+        notifyRouteChange();
+        return res;
+      };
+    }
+    const origReplaceState = history.replaceState;
+    if (typeof origReplaceState === 'function') {
+      history.replaceState = function (...args) {
+        const res = origReplaceState.apply(this, args);
+        notifyRouteChange();
+        return res;
+      };
+    }
+  } catch {
+    // ignore if history methods are frozen
+  }
+  window.addEventListener('popstate', notifyRouteChange);
+  window.addEventListener('hashchange', notifyRouteChange);
 
   function checkInitialYoutube(force = false) {
     const vid = getCurrentYoutubeVideoId();
@@ -335,7 +378,6 @@
       setTimeout(() => checkInitialYoutube(false), 300);
       setTimeout(() => checkInitialYoutube(false), 1200);
     });
-    window.addEventListener('popstate', notifyRouteChange);
     checkInitialYoutube(false);
     setTimeout(() => checkInitialYoutube(false), 1200);
   }

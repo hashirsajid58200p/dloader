@@ -1,7 +1,13 @@
 // Dloader YouTube Multi-Client Innertube Extractor + Safe No-Eval Static signatureCipher Decipher
 // Unlocks full SD -> 4K UHD (2160p) video formats, M4A/Opus audio, real MP3 options, and subtitles.
 
-import { createId, qualityRank, resolutionToLabel } from '../shared/schema.js';
+import {
+  buildConvertedMp3Formats,
+  createId,
+  formatCodecLabel,
+  qualityRank,
+  resolutionToLabel
+} from '../shared/schema.js';
 import { parseHlsManifest } from './parsers.js';
 
 const cipherCache = new Map(); // playerJsUrl -> [{ op: 'reverse'|'splice'|'swap', arg: number }]
@@ -372,8 +378,11 @@ export async function buildYoutubeMediaFromResponses(videoId, responses, playerJ
     if (existing && existing.ext === (isMp4 ? 'mp4' : 'webm') && (existing.bandwidth || 0) >= (f.bitrate || 0)) continue;
 
     const audio = isMp4 ? bestMp4Audio : bestWebmAudio;
-    const vBytes = parseInt(f.contentLength || '0', 10) || (duration && f.bitrate ? Math.round((duration * f.bitrate) / 8) : 0);
-    const aBytes = parseInt(audio?.contentLength || '0', 10) || (duration && audio?.bitrate ? Math.round((duration * audio.bitrate) / 8) : 0);
+    const exactV = parseInt(f.contentLength || '0', 10) || 0;
+    const exactA = parseInt(audio?.contentLength || '0', 10) || 0;
+    const hasExact = exactV > 0 && (!audio || exactA > 0);
+    const estV = exactV || (duration && f.bitrate ? Math.round((duration * f.bitrate) / 8) : 0);
+    const estA = exactA || (duration && audio?.bitrate ? Math.round((duration * audio.bitrate) / 8) : 0);
 
     videoByKey.set(key, {
       id: createId('fmt'),
@@ -383,14 +392,15 @@ export async function buildYoutubeMediaFromResponses(videoId, responses, playerJ
       width: f.width || 0,
       bandwidth: f.bitrate || 0,
       fps,
-      codec: parseCodecLabel(f.mimeType),
+      codec: parseCodecLabel(f.mimeType) || formatCodecLabel('', f.mimeType, 'video'),
       tier: qualityTier(h),
       label: resolutionToLabel(h, f.width),
       ext: isMp4 ? 'mp4' : 'webm',
       protocol: audio ? 'split' : 'direct',
       hasVideo: true,
       hasAudio: true,
-      sizeBytes: vBytes + aBytes
+      sizeBytes: hasExact ? exactV + exactA : 0,
+      estimatedBytes: hasExact ? 0 : estV + estA
     });
   }
 
@@ -440,81 +450,49 @@ export async function buildYoutubeMediaFromResponses(videoId, responses, playerJ
   }
 
   const formats = Array.from(videoByKey.values()).sort(
-    (a, b) => qualityRank(b.height, b.bandwidth, true) - qualityRank(a.height, a.bandwidth, true)
+    (a, b) => qualityRank(b.height, b.bandwidth, true, b.fps) - qualityRank(a.height, a.bandwidth, true, a.fps)
   );
 
-  // 4. Audio formats: Real MP3 (320 / 192 / 128 kbps via @mediabunny/mp3-encoder) + M4A Original
-  const audioSource = bestMp4Audio || bestWebmAudio || allProgressive[0] || null;
-  if (audioSource) {
-    const baseSize = parseInt(audioSource.contentLength || '0', 10) || 0;
-    formats.push(
-      {
-        id: createId('fmt'),
-        url: audioSource.url,
-        audioUrl: null,
-        height: 0,
-        bandwidth: 320000,
-        mp3Bitrate: 320000,
-        codec: 'MP3',
-        tier: 'Audio',
-        label: 'MP3 · 320k',
-        ext: 'mp3',
-        protocol: 'mp3',
-        hasVideo: false,
-        hasAudio: true,
-        sizeBytes: duration ? Math.round((duration * 320000) / 8) : baseSize
-      },
-      {
-        id: createId('fmt'),
-        url: audioSource.url,
-        audioUrl: null,
-        height: 0,
-        bandwidth: 192000,
-        mp3Bitrate: 192000,
-        codec: 'MP3',
-        tier: 'Audio',
-        label: 'MP3 · 192k',
-        ext: 'mp3',
-        protocol: 'mp3',
-        hasVideo: false,
-        hasAudio: true,
-        sizeBytes: duration ? Math.round((duration * 192000) / 8) : baseSize
-      },
-      {
-        id: createId('fmt'),
-        url: audioSource.url,
-        audioUrl: null,
-        height: 0,
-        bandwidth: 128000,
-        mp3Bitrate: 128000,
-        codec: 'MP3',
-        tier: 'Audio',
-        label: 'MP3 · 128k',
-        ext: 'mp3',
-        protocol: 'mp3',
-        hasVideo: false,
-        hasAudio: true,
-        sizeBytes: duration ? Math.round((duration * 128000) / 8) : baseSize
-      }
-    );
+  // 4. Audio formats: Original audio FIRST, then converted MP3 capped strictly at <= source bitrate
+  const originalAudio = bestMp4Audio || bestWebmAudio || null;
+  if (originalAudio) {
+    const isWebm = (originalAudio.mimeType || '').includes('webm');
+    const origExact = parseInt(originalAudio.contentLength || '0', 10) || 0;
+    const origEst = !origExact && duration && originalAudio.bitrate
+      ? Math.round((duration * originalAudio.bitrate) / 8)
+      : 0;
+    formats.push({
+      id: createId('fmt'),
+      url: originalAudio.url,
+      audioUrl: null,
+      height: 0,
+      width: 0,
+      bandwidth: originalAudio.bitrate || 0,
+      codec: parseCodecLabel(originalAudio.mimeType) || formatCodecLabel('', originalAudio.mimeType, 'audio') || (isWebm ? 'Opus' : 'AAC'),
+      tier: 'Original',
+      label: isWebm ? 'WebM Original' : 'M4A Original',
+      ext: isWebm ? 'webm' : 'm4a',
+      protocol: 'direct',
+      isOriginal: true,
+      isConverted: false,
+      hasVideo: false,
+      hasAudio: true,
+      sizeBytes: origExact,
+      estimatedBytes: origEst
+    });
+  }
 
-    if (bestMp4Audio) {
-      formats.push({
-        id: createId('fmt'),
-        url: bestMp4Audio.url,
-        audioUrl: null,
-        height: 0,
-        bandwidth: bestMp4Audio.bitrate || 128000,
-        codec: parseCodecLabel(bestMp4Audio.mimeType) || 'AAC',
-        tier: 'Original',
-        label: 'M4A Original',
-        ext: (bestMp4Audio.mimeType || '').includes('webm') ? 'webm' : 'm4a',
-        protocol: 'direct',
-        hasVideo: false,
-        hasAudio: true,
-        sizeBytes: parseInt(bestMp4Audio.contentLength || '0', 10) || (duration && bestMp4Audio.bitrate ? Math.round((duration * bestMp4Audio.bitrate) / 8) : 0)
-      });
-    }
+  const audioSource = originalAudio || allProgressive[0] || null;
+  if (audioSource) {
+    // Only offer MP3 bitrates <= actual source audio bitrate; label clearly as Converted
+    const mp3Formats = buildConvertedMp3Formats(
+      {
+        url: audioSource.url,
+        bitrate: originalAudio ? (originalAudio.bitrate || 0) : 0
+      },
+      { duration, maxOptions: 2 }
+    );
+    formats.push(...mp3Formats);
   }
 
   if (formats.length === 0) return null;

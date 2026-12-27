@@ -2,7 +2,13 @@
 
 import { STORAGE_KEYS } from '../shared/constants.js';
 import {
+  authorizeRuntimeMessage,
+  sanitizeHttpUrl,
+  sanitizePlatformMediaPayload
+} from '../shared/message-guard.js';
+import {
   DEFAULT_SETTINGS,
+  buildThumbnailOptions,
   createId,
   formatBytes,
   sanitizeFilename
@@ -1220,6 +1226,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   (async () => {
+    const extId = chrome.runtime.id;
+    const extOrigin = chrome.runtime.getURL('');
+    const curSettings = await getSettings().catch(() => ({ inlineButton: false }));
+    const auth = authorizeRuntimeMessage(msg, sender, {
+      extId,
+      extOrigin,
+      inlineButtonEnabled: Boolean(curSettings?.inlineButton)
+    });
+    if (!auth.allowed) {
+      sendResponse({ ok: false, success: false, error: auth.reason || 'Forbidden' });
+      return;
+    }
+
     switch (msg.action) {
       case 'HOST_HEARTBEAT': {
         await recordHostHeartbeat(msg);
@@ -1238,13 +1257,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       case 'PAGE_META_UPDATE': {
         if (sender.tab?.id != null) {
-          const pUrl = msg.pageUrl || sender.tab.url;
+          const pUrl = sanitizeHttpUrl(msg.pageUrl) || sender.tab.url;
+          const ignoredAdUrls = Array.isArray(msg.ignoredAdUrls)
+            ? msg.ignoredAdUrls.slice(0, 40).map((u) => sanitizeHttpUrl(u)).filter(Boolean)
+            : [];
           await setTabMeta(sender.tab.id, {
             title: msg.title,
             thumbnail: msg.thumbnail,
             duration: msg.duration,
             isDrm: msg.isDrm,
             subtitles: msg.subtitles,
+            ...(ignoredAdUrls.length > 0 ? { ignoredAdUrls } : {}),
             pageUrl: pUrl
           });
           if (msg.hasVideo && !msg.isDrm && pUrl) {
@@ -1257,7 +1280,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       case 'REPORT_PLATFORM_MEDIA': {
         if (sender.tab?.id != null && msg.media) {
-          await upsertTabMedia(sender.tab.id, msg.media);
+          const sanitized = sanitizePlatformMediaPayload(msg.media, sender.tab.url || '');
+          if (sanitized.ok && sanitized.media) {
+            await upsertTabMedia(sender.tab.id, sanitized.media);
+          }
         }
         sendResponse({ ok: true });
         return;
@@ -1265,6 +1291,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       case 'REPORT_YOUTUBE_RAW': {
         if (sender.tab?.id != null && msg.videoId) {
+          const tabYtVid = extractYoutubeVideoId(sender.tab.url || '');
+          if (!tabYtVid || tabYtVid !== msg.videoId) {
+            sendResponse({ ok: false, error: 'YouTube videoId mismatch' });
+            return;
+          }
           await extractYoutubeBestForTab(
             sender.tab.id,
             sender.tab.url,
@@ -1280,7 +1311,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case 'CLEAR_TAB_MEDIA': {
         if (sender.tab?.id != null) {
           await clearTabMedia(sender.tab.id);
-          if (msg.url) await setTabMeta(sender.tab.id, { pageUrl: msg.url });
+          const safeUrl = sanitizeHttpUrl(sender.tab.url || msg.url || '');
+          if (safeUrl) await setTabMeta(sender.tab.id, { pageUrl: safeUrl });
         }
         sendResponse({ ok: true });
         return;
@@ -1388,6 +1420,25 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       case 'START_DOWNLOAD': {
+        if (!auth.isExtensionPage) {
+          // Content script (when inlineButton is enabled): NEVER trust caller-supplied URLs or headers;
+          // resolve strictly against the background's own verified tab media store.
+          const tabId = sender.tab?.id;
+          const tabMedia = tabId != null ? await getTabMedia(tabId) : [];
+          const matchedMedia = tabMedia.find(
+            (m) => (msg.media?.id && m.id === msg.media.id) || (msg.media?.dedupKey && m.dedupKey === msg.media.dedupKey)
+          );
+          const matchedFormat = matchedMedia?.formats?.find(
+            (f) => (msg.format?.id && f.id === msg.format.id) || (msg.format?.url && f.url === msg.format.url && f.protocol === msg.format.protocol)
+          );
+          if (!matchedMedia || !matchedFormat) {
+            sendResponse({ success: false, error: 'Forbidden: requested media not found in verified tab store' });
+            return;
+          }
+          const res = await startDownloadJob({ media: matchedMedia, format: matchedFormat, tabId });
+          sendResponse(res);
+          return;
+        }
         const res = await startDownloadJob({
           media: msg.media,
           format: msg.format,
@@ -1411,12 +1462,35 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       case 'DOWNLOAD_SUBTITLE': {
+        if (!auth.isExtensionPage) {
+          const tabMedia = sender.tab?.id != null ? await getTabMedia(sender.tab.id) : [];
+          const matchedSub = tabMedia.flatMap((m) => m.subtitles || []).find((s) => s.url === msg.subtitle?.url);
+          if (!matchedSub) {
+            sendResponse({ success: false, error: 'Forbidden: subtitle not found in verified tab store' });
+            return;
+          }
+          const res = await startSubtitleDownload(msg.title, matchedSub);
+          sendResponse(res);
+          return;
+        }
         const res = await startSubtitleDownload(msg.title, msg.subtitle);
         sendResponse(res);
         return;
       }
 
       case 'DOWNLOAD_THUMBNAIL': {
+        if (!auth.isExtensionPage) {
+          const tabMedia = sender.tab?.id != null ? await getTabMedia(sender.tab.id) : [];
+          const allowedThumbs = tabMedia.flatMap((m) => buildThumbnailOptions(m));
+          const matchedThumb = allowedThumbs.find((t) => t.url === msg.thumbnail?.url);
+          if (!matchedThumb) {
+            sendResponse({ success: false, error: 'Forbidden: thumbnail not found in verified tab store' });
+            return;
+          }
+          const res = await startThumbnailDownload(msg.title, matchedThumb, {});
+          sendResponse(res);
+          return;
+        }
         const res = await startThumbnailDownload(msg.title, msg.thumbnail, msg.headers || {});
         sendResponse(res);
         return;

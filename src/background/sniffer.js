@@ -3,13 +3,16 @@
 import { LIMITS, STORAGE_KEYS } from '../shared/constants.js';
 import {
   DEFAULT_SETTINGS,
+  buildConvertedMp3Formats,
   createId,
+  formatCodecLabel,
   getHostname,
   getRootDomain,
   guessExtFromContentType,
+  isConvertedAudioFormat,
   isIgnoredMediaUrl,
-  qualityRank,
   resolutionToLabel,
+  sortMediaFormats,
   stripByteRangeParams
 } from '../shared/schema.js';
 import { getSettings as readSettings, listJobs, withStorageLock } from '../shared/storage.js';
@@ -71,15 +74,39 @@ export async function setTabMeta(tabId, patch) {
   if (tabId == null || tabId < 0) return;
   await withStorageLock(`tab:${tabId}`, async () => {
     const prev = await getTabMeta(tabId);
-    const merged = { ...prev, ...patch };
+    const prevIgnored = Array.isArray(prev.ignoredAdUrls) ? prev.ignoredAdUrls : [];
+    const incomingIgnored = Array.isArray(patch.ignoredAdUrls) ? patch.ignoredAdUrls : [];
+    const mergedIgnored = Array.from(new Set([...prevIgnored, ...incomingIgnored])).slice(0, 60);
+    const merged = {
+      ...prev,
+      ...patch,
+      ...(mergedIgnored.length > 0 ? { ignoredAdUrls: mergedIgnored } : {})
+    };
     await chrome.storage.session.set({ [tabMetaKey(tabId)]: merged });
 
     // Propagate improved page title/thumbnail/subtitles onto existing media items in this tab
+    // and prune any URLs identified as DOM ad/tiny-clip elements when skipAdVideos is enabled.
     const items = await getTabMedia(tabId);
     if (items.length > 0) {
+      const settings = await getSettings().catch(() => DEFAULT_SETTINGS);
+      const ignoreSet = settings.skipAdVideos !== false && mergedIgnored.length > 0
+        ? new Set(mergedIgnored.map((u) => stripByteRangeParams(u)))
+        : null;
       let changed = false;
-      const updated = items.map((item) => {
+      const updated = [];
+      for (const item of items) {
         const next = { ...item };
+        if (ignoreSet && Array.isArray(next.formats)) {
+          const filteredFmts = next.formats.filter((f) => !ignoreSet.has(stripByteRangeParams(f.url || '')));
+          if (filteredFmts.length !== next.formats.length) {
+            next.formats = filteredFmts;
+            changed = true;
+          }
+          if (next.formats.length === 0 && !next.isDrm) {
+            changed = true;
+            continue;
+          }
+        }
         const isBareHostTitle = !next.title || next.title === 'Video' || next.title === next.host || /^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(next.title.trim());
         if (isBareHostTitle && merged.title && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(merged.title.trim())) {
           next.title = merged.title;
@@ -91,6 +118,14 @@ export async function setTabMeta(tabId, patch) {
         }
         if (!next.duration && merged.duration) {
           next.duration = merged.duration;
+          if (Array.isArray(next.formats)) {
+            next.formats = next.formats.map((f) => {
+              if (!f.sizeBytes && !f.estimatedBytes && (f.bandwidth || 0) > 0) {
+                return { ...f, estimatedBytes: Math.round((merged.duration * f.bandwidth) / 8) };
+              }
+              return f;
+            });
+          }
           changed = true;
         }
         if (merged.isDrm && !next.isDrm) {
@@ -108,8 +143,8 @@ export async function setTabMeta(tabId, patch) {
           }
           next.subtitles = combined;
         }
-        return next;
-      });
+        updated.push(next);
+      }
       if (changed) {
         await setTabMedia(tabId, updated);
       }
@@ -152,16 +187,20 @@ async function fetchManifestText(url, headers) {
   const tempJobId = createId('parse');
   await registerHeaderRules(tempJobId, [url], headers);
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
-    const resp = await fetch(url, {
-      credentials: 'include',
-      signal: controller.signal
-    });
-    clearTimeout(timer);
-    if (!resp.ok) return null;
-    return await resp.text();
-  } catch {
+    for (const credMode of ['include', 'omit']) {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 8000);
+        const resp = await fetch(url, {
+          credentials: credMode,
+          signal: controller.signal
+        });
+        clearTimeout(timer);
+        if (resp.ok) return await resp.text();
+      } catch {
+        // retry with next credentials mode
+      }
+    }
     return null;
   } finally {
     await clearHeaderRules(tempJobId);
@@ -215,34 +254,79 @@ export function mergeMediaList(items, enriched) {
     return false;
   });
 
+  function formatDedupSignature(f) {
+    const hasVideo = f.hasVideo !== false;
+    const isConv = isConvertedAudioFormat(f);
+    if (!hasVideo) {
+      if (isConv) return `audio:conv:${f.ext || 'mp3'}:${f.mp3Bitrate || f.bandwidth || 0}`;
+      return `audio:orig:${f.ext || 'm4a'}:${(f.codec || '').toLowerCase()}:${(f.label || '').toLowerCase()}`;
+    }
+    const fpsBucket = (f.fps || 0) >= 50 ? 60 : Math.round(f.fps || 0);
+    const codec = (f.codec || '').toLowerCase();
+    return `video:${f.height || 0}:${fpsBucket}:${codec}:${f.ext || 'mp4'}:${(f.label || '').toLowerCase()}`;
+  }
+
+  function normalizedFormatUrl(u) {
+    if (!u) return '';
+    try {
+      const parsed = new URL(stripByteRangeParams(u));
+      return `${parsed.origin}${parsed.pathname}`;
+    } catch {
+      return String(u).split('?')[0];
+    }
+  }
+
   function pruneAndSortFormats(list) {
     const hasResolvedVideo = list.some((f) => f.hasVideo !== false && (f.height || 0) > 0);
     const filtered = hasResolvedVideo
-      ? list.filter((f) => !(f.hasVideo !== false && !(f.height || 0) && /^(hls|hls stream|auto|mp4|webm|video|mkv|hd)$/i.test((f.label || '').trim())))
+      ? list.filter((f) => !(f.hasVideo !== false && !(f.height || 0) && /^(hls|hls stream|auto|original|mp4|webm|video|mkv|hd)$/i.test((f.label || '').trim())))
       : list;
-    return filtered.sort(
-      (a, b) => qualityRank(b.height, b.bandwidth, b.hasVideo !== false) - qualityRank(a.height, a.bandwidth, a.hasVideo !== false)
-    );
+
+    // Group duplicate formats cleanly while preserving distinct real qualities (height, fps, codec, original vs converted)
+    const grouped = [];
+    for (const fmt of filtered) {
+      const sig = formatDedupSignature(fmt);
+      const normUrl = normalizedFormatUrl(fmt.url);
+      const idx = grouped.findIndex((f) => {
+        if (f.hasVideo !== fmt.hasVideo) return false;
+        if (isConvertedAudioFormat(f) !== isConvertedAudioFormat(fmt)) return false;
+        if (formatDedupSignature(f) === sig) return true;
+        if (
+          f.protocol !== 'dash' &&
+          fmt.protocol !== 'dash' &&
+          (f.height || 0) === (fmt.height || 0) &&
+          normUrl &&
+          normUrl === normalizedFormatUrl(f.url) &&
+          f.protocol === fmt.protocol &&
+          f.ext === fmt.ext
+        ) {
+          return true;
+        }
+        return false;
+      });
+      if (idx === -1) {
+        grouped.push(fmt);
+      } else {
+        const cur = grouped[idx];
+        const preferIncoming =
+          (fmt.protocol === 'native' && cur.protocol !== 'native') ||
+          (fmt.audioUrl && !cur.audioUrl) ||
+          ((fmt.sizeBytes || 0) > (cur.sizeBytes || 0)) ||
+          ((fmt.bandwidth || 0) > (cur.bandwidth || 0)) ||
+          (fmt.codec && !cur.codec) ||
+          ((fmt.fps || 0) > 0 && !(cur.fps || 0));
+        if (preferIncoming) {
+          grouped[idx] = { ...cur, ...fmt };
+        }
+      }
+    }
+
+    return sortMediaFormats(grouped);
   }
 
   if (existingIdx !== -1) {
     const prev = workingItems[existingIdx];
-    const mergedFormats = [...prev.formats];
-    for (const fmt of enriched.formats) {
-      const idx = mergedFormats.findIndex(
-        (f) => (f.url === fmt.url && f.protocol === fmt.protocol && f.ext === fmt.ext) ||
-          (f.label === fmt.label && f.ext === fmt.ext && f.hasVideo === fmt.hasVideo)
-      );
-      if (idx === -1) {
-        mergedFormats.push(fmt);
-      } else if (
-        (fmt.protocol === 'native' && mergedFormats[idx].protocol !== 'native') ||
-        (fmt.protocol === mergedFormats[idx].protocol && (fmt.sizeBytes || 0) > (mergedFormats[idx].sizeBytes || 0)) ||
-        (fmt.audioUrl && !mergedFormats[idx].audioUrl)
-      ) {
-        mergedFormats[idx] = { ...mergedFormats[idx], ...fmt };
-      }
-    }
+    const mergedFormats = [...prev.formats, ...enriched.formats];
 
     const mergedSubs = [...(prev.subtitles || [])];
     for (const s of enriched.subtitles || []) {
@@ -314,6 +398,14 @@ export async function upsertTabMedia(tabId, incoming) {
       detectedAt: Date.now()
     };
 
+    const settings = await getSettings().catch(() => DEFAULT_SETTINGS);
+    const ignoreSet = settings.skipAdVideos !== false && Array.isArray(meta.ignoredAdUrls) && meta.ignoredAdUrls.length > 0
+      ? new Set(meta.ignoredAdUrls.map((u) => stripByteRangeParams(u)))
+      : null;
+    if (ignoreSet) {
+      enriched.formats = enriched.formats.filter((f) => !ignoreSet.has(stripByteRangeParams(f.url || '')));
+    }
+
     if (enriched.formats.length === 0 && !enriched.isDrm) return;
 
     // On YouTube tabs, strictly gate to open /watch or /shorts videoId only (never homepage/hover previews)
@@ -337,30 +429,31 @@ export async function upsertTabMedia(tabId, incoming) {
       }
     }
 
-    // Ensure direct/split/HLS videos also expose an MP3 audio option if not already provided
+    // Backfill estimatedBytes when duration & bandwidth are known and exact sizeBytes is absent
+    if (enriched.duration > 0) {
+      enriched.formats = enriched.formats.map((f) => {
+        if (!f.sizeBytes && !f.estimatedBytes && (f.bandwidth || 0) > 0) {
+          return { ...f, estimatedBytes: Math.round((enriched.duration * f.bandwidth) / 8) };
+        }
+        return f;
+      });
+    }
+
+    // Ensure direct/split/HLS videos expose an honest converted MP3 option (capped <= source bitrate)
     if (!enriched.isDrm && !enriched.formats.some((f) => f.protocol === 'mp3' || f.protocol === 'native_mp3')) {
+      const origAudio = enriched.formats.find((f) => f.hasVideo === false && !isConvertedAudioFormat(f) && (f.protocol === 'direct' || f.protocol === 'hls'));
       const audioCandidate =
-        enriched.formats.find((f) => f.hasVideo === false && f.protocol === 'direct') ||
+        origAudio ||
         enriched.formats.find((f) => f.audioUrl && f.protocol === 'split') ||
         enriched.formats.find((f) => (f.protocol === 'direct' || f.protocol === 'hls') && f.url);
       const mp3Src = audioCandidate?.audioUrl || audioCandidate?.url;
       if (mp3Src) {
-        enriched.formats.push({
-          id: createId('fmt'),
-          url: mp3Src,
-          audioUrl: null,
-          height: 0,
-          bandwidth: 192000,
-          mp3Bitrate: 192000,
-          codec: 'MP3',
-          tier: 'Audio',
-          label: 'MP3 · 192k',
-          ext: 'mp3',
-          protocol: 'mp3',
-          hasVideo: false,
-          hasAudio: true,
-          sizeBytes: 0
-        });
+        const sourceAudioBitrate = origAudio ? (origAudio.bandwidth || 0) : 0;
+        const mp3Options = buildConvertedMp3Formats(
+          { url: mp3Src, bitrate: sourceAudioBitrate },
+          { duration: enriched.duration || 0, maxOptions: 1 }
+        );
+        enriched.formats.push(...mp3Options);
       }
     }
 
@@ -449,9 +542,12 @@ async function handleSplitPlatformStream(tabId, url, contentType, contentLength,
         url: bestAudio.url,
         audioUrl: null,
         height: 0,
-        label: 'Audio',
+        codec: formatCodecLabel('', bestAudio.mime, 'audio') || (bestAudio.ext === 'webm' ? 'Opus' : 'AAC'),
+        label: 'Original Audio',
         ext: bestAudio.ext,
         protocol: 'direct',
+        isOriginal: true,
+        isConverted: false,
         hasVideo: false,
         hasAudio: true,
         sizeBytes: bestAudio.sizeBytes || 0
@@ -559,6 +655,10 @@ async function processDetectedResponse(details) {
         subtitles: parsed.subtitles
       });
     } else if (!parsed.isMaster && parsed.segments.length >= 2) {
+      // Skip tiny ad/bumper/loop HLS clips (< 5s) when skipAdVideos is enabled
+      if (settings.skipAdVideos !== false && !parsed.isLive && parsed.duration > 0 && parsed.duration < 5) {
+        return;
+      }
       // Media playlist — avoid cluttering if we already captured a master playlist from the same host with variants
       const existing = await getTabMedia(tabId);
       const alreadyHasMaster = existing.some(
