@@ -254,7 +254,7 @@ async function downloadStreamToBlob(url, state, onProgress) {
 
   try {
     const resp = await fetch(url, {
-      credentials: String(url || '').includes('googlevideo.com') ? 'omit' : 'include',
+      credentials: !(typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__) && String(url || '').includes('googlevideo.com') ? 'omit' : 'include',
       signal: controller.signal
     });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);

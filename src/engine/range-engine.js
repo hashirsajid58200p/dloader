@@ -26,12 +26,18 @@ const KB = 1024;
 const MB = 1024 * 1024;
 
 /** @type {Record<string, { chunkSize: number, maxConnections: number }>} */
-export const HOST_PROFILES = {
-  'googlevideo.com': { chunkSize: 1 * MB, maxConnections: 4 },
-  'fbcdn.net': { chunkSize: 1 * MB, maxConnections: 4 },
-  'cdninstagram.com': { chunkSize: 1 * MB, maxConnections: 4 },
-  'twimg.com': { chunkSize: 1 * MB, maxConnections: 4 }
-};
+export const HOST_PROFILES = typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__
+  ? {
+      'fbcdn.net': { chunkSize: 1 * MB, maxConnections: 4 },
+      'cdninstagram.com': { chunkSize: 1 * MB, maxConnections: 4 },
+      'twimg.com': { chunkSize: 1 * MB, maxConnections: 4 }
+    }
+  : {
+      'googlevideo.com': { chunkSize: 1 * MB, maxConnections: 4 },
+      'fbcdn.net': { chunkSize: 1 * MB, maxConnections: 4 },
+      'cdninstagram.com': { chunkSize: 1 * MB, maxConnections: 4 },
+      'twimg.com': { chunkSize: 1 * MB, maxConnections: 4 }
+    };
 
 /**
  * Select fixed chunk size and max connection cap for a given host & file size.
@@ -163,7 +169,10 @@ function isNetworkFailure(err) {
  * @returns {RequestCredentials}
  */
 function credentialsForUrl(url) {
-  return String(url || '').includes('googlevideo.com') ? 'omit' : 'include';
+  if (!(typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__) && String(url || '').includes('googlevideo.com')) {
+    return 'omit';
+  }
+  return 'include';
 }
 
 export class RangeDownloadEngine {

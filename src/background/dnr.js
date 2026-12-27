@@ -25,10 +25,12 @@ const IS_FIREFOX = typeof __IS_FIREFOX__ !== 'undefined'
 function isMediaCdnHost(host) {
   const h = String(host || '').toLowerCase();
   if (!h) return false;
-  if (h === 'youtube.com' || h === 'www.youtube.com' || h === 'm.youtube.com' || h === 'youtu.be') {
-    return false;
+  if (!(typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__)) {
+    if (h === 'youtube.com' || h === 'www.youtube.com' || h === 'm.youtube.com' || h === 'youtu.be') {
+      return false;
+    }
+    if (h.endsWith('.youtube.com') && !h.includes('googlevideo')) return false;
   }
-  if (h.endsWith('.youtube.com') && !h.includes('googlevideo')) return false;
   return true;
 }
 

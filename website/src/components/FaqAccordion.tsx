@@ -4,20 +4,20 @@ import { AppIcon } from './AppIcon';
 
 const FAQ_ITEMS = [
   {
-    q: 'What happens if Chrome or Firefox crashes midway through a 2 GB download?',
-    a: 'Every finished chunk is flushed to OPFS, CRC32-verified, and committed to IndexedDB with strict durability before it is marked done. When you reopen your browser, Dloader runs a fast tail verification pass and lets you resume from the exact last committed chunk — zero silent corruption and zero wasted bandwidth.',
+    q: 'What happens if Chrome or Firefox closes or crashes midway through a download?',
+    a: 'Every finished chunk is flushed to OPFS, CRC32-verified, and committed to IndexedDB with strict durability before it is marked done. A browser extension cannot download while the browser is closed, but when you reopen your browser, Dloader verifies the crash tail and automatically resumes active jobs from the last committed chunk (while keeping downloads you paused stay paused).',
   },
   {
     q: 'Do I need to install an external desktop binary or companion app?',
-    a: 'No. Dloader’s entire crash-only download engine, parallel range fetcher, HLS/DASH segment downloader, and constant-RAM MediaBunny MP4/WebM/MP3 muxer run natively inside the browser with zero external binary required. An optional Python companion daemon exists behind an off-by-default setting for advanced yt-dlp workflows.',
+    a: 'No. Dloader is a self-contained Manifest V3 extension. The parallel range fetcher, HLS/DASH segment downloader, post-assembly verifier, and constant-RAM MediaBunny muxer all run natively inside the browser with no external binary required.',
   },
   {
     q: 'Does Dloader inject annoying floating buttons on every video I watch?',
     a: 'No. Inline video overlays are disabled by default so every website stays 100% clean while you browse. Click the Dloader toolbar icon (or press Ctrl+Shift+D) whenever you want to inspect qualities or download. You can still enable the inline button in Settings if you prefer it.',
   },
   {
-    q: 'How does Dloader handle DRM-protected or live streams?',
-    a: 'Dloader respects DRM and explicitly detects and refuses Widevine, PlayReady, FairPlay, SAMPLE-AES, and CENC streams. Live HLS playlists without an ENDLIST tag are handled honestly as best-effort live capture rather than deterministic VOD resume.',
+    q: 'How does Dloader handle DRM-protected streams and content rights?',
+    a: 'You must only download content you own or have the right to save. Dloader respects DRM and explicitly detects and refuses Widevine, PlayReady, FairPlay, SAMPLE-AES, and CENC streams. Live HLS playlists without an ENDLIST tag are handled honestly as best-effort live capture rather than deterministic VOD resume.',
   },
   {
     q: 'Does Dloader collect analytics or send my URLs to any server?',

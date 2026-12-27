@@ -3,29 +3,28 @@
   "name": "Dloader — Video Downloader",
   "short_name": "Dloader",
   "version": "0.1.0",
-  "description": "Detect and download videos in SD to 4K UHD and MP3 across streaming sites and social platforms.",
+  "description": "Video downloader with durable resume for Chrome and Firefox. Save direct MP4/WebM, HLS, and DASH streams you have the right to download.",
   "permissions": [
     "storage",
     "unlimitedStorage",
     "tabs",
     "downloads",
     "webRequest",
-    "declarativeNetRequest",
     "declarativeNetRequestWithHostAccess",
     "offscreen",
     "scripting",
-    "nativeMessaging",
     "notifications"
   ],
   "host_permissions": [
-    "<all_urls>"
+    "http://*/*",
+    "https://*/*"
   ],
   "content_security_policy": {
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self';"
   },
   "content_scripts": [
     {
-      "matches": ["<all_urls>"],
+      "matches": ["http://*/*", "https://*/*"],
       "js": ["content.js"],
       "run_at": "document_idle",
       "all_frames": true,
@@ -82,7 +81,7 @@
         "engine.worker.js",
         "mediabunny.worker.js"
       ],
-      "matches": ["<all_urls>"]
+      "matches": ["http://*/*", "https://*/*"]
     }
   ]
 }

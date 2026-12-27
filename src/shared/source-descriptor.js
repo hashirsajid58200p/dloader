@@ -20,6 +20,7 @@ const SAFE_HEADER_NAMES = new Set([
  * @returns {string | null}
  */
 function extractYoutubeVideoId(rawUrl) {
+  if (typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__) return null;
   if (!rawUrl) return null;
   try {
     const u = new URL(rawUrl);
@@ -166,9 +167,11 @@ export function matchFormatSelection(formats, selection) {
 export function inferExtractor(input) {
   const pageUrl = input.pageUrl || input.media?.sourceUrl || '';
   const url = input.url || input.format?.url || '';
-  const host = String(input.media?.host || '').toLowerCase();
-  if (host.includes('youtube') || extractYoutubeVideoId(pageUrl) || extractYoutubeVideoId(url)) {
-    return 'youtube';
+  if (!(typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__)) {
+    const host = String(input.media?.host || '').toLowerCase();
+    if (host.includes('youtube') || extractYoutubeVideoId(pageUrl) || extractYoutubeVideoId(url)) {
+      return 'youtube';
+    }
   }
   if (parseSignedUrlParts(url)) return 'signed_direct';
   const protocol = String(input.format?.protocol || input.media?.protocol || 'direct');

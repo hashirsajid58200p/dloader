@@ -237,7 +237,10 @@ function base64ToBytes(b64) {
  * @returns {RequestCredentials}
  */
 function credentialsForUrl(url) {
-  return String(url || '').includes('googlevideo.com') ? 'omit' : 'include';
+  if (!(typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__) && String(url || '').includes('googlevideo.com')) {
+    return 'omit';
+  }
+  return 'include';
 }
 
 export class SegmentDownloadEngine {

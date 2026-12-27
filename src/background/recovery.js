@@ -213,14 +213,13 @@ export async function runRecoveryPass(reason, deps) {
       });
       recoveredJobIds.push(job.id);
     } else {
-      // Native jobs: normalize to paused (companion will re-attach separately)
       await deps.updateJob(job.id, {
         status: 'paused',
         state: JOB_STATES.PAUSED,
         speedBps: 0,
         eta: 0,
         recovered: true,
-        error: 'Recovered after restart — resume when companion is connected'
+        error: 'Recovered after restart'
       });
       recoveredJobIds.push(job.id);
     }

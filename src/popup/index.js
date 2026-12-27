@@ -72,9 +72,6 @@ const els = {
   settingTheme: document.getElementById('setting-theme'),
   settingInline: document.getElementById('setting-inline'),
   settingSkipAds: document.getElementById('setting-skip-ads'),
-  settingProxy: document.getElementById('setting-proxy'),
-  settingEngineStatus: document.getElementById('setting-engine-status'),
-  settingEngineCheck: document.getElementById('setting-engine-check'),
   settingMinSize: document.getElementById('setting-min-size'),
   settingSpeedLimit: document.getElementById('setting-speed-limit'),
   settingAutoResume: document.getElementById('setting-auto-resume'),
@@ -678,9 +675,6 @@ function renderSettings() {
   if (els.settingSkipAds) {
     els.settingSkipAds.setAttribute('aria-checked', String(s.skipAdVideos !== false));
   }
-  if (els.settingProxy && document.activeElement !== els.settingProxy) {
-    els.settingProxy.value = s.proxyUrl || '';
-  }
   els.settingMinSize.value = String(s.minSizeBytes || DEFAULT_SETTINGS.minSizeBytes);
   if (els.settingSpeedLimit && document.activeElement !== els.settingSpeedLimit) {
     els.settingSpeedLimit.value = s.speedLimitBps > 0 ? String(Math.round(s.speedLimitBps / 1024)) : '';
@@ -698,17 +692,6 @@ function renderSettings() {
     btn.classList.toggle('font-medium', selected);
     btn.classList.toggle('text-ink-muted', !selected);
   });
-
-  if (els.settingEngineStatus) {
-    const ns = state.nativeStatus;
-    if (ns?.connected) {
-      els.settingEngineStatus.textContent = `Native · ${ns.ytDlp || 'yt-dlp'}`;
-      els.settingEngineStatus.className = 'text-[11px] font-mono text-positive';
-    } else {
-      els.settingEngineStatus.textContent = 'Browser Mode';
-      els.settingEngineStatus.className = 'text-[11px] font-mono text-ink-muted';
-    }
-  }
 }
 
 async function updateSetting(patch) {
@@ -729,7 +712,6 @@ async function refreshState() {
   state.queue = resp.queue || [];
   state.history = resp.history || [];
   state.settings = resp.settings || DEFAULT_SETTINGS;
-  state.nativeStatus = resp.nativeStatus || state.nativeStatus;
   renderSettings();
   renderVideos();
   renderQueue();
@@ -764,15 +746,6 @@ function wireEvents() {
     sendMsg({ action: 'OPEN_MANAGER' });
   });
 
-  els.settingEngineCheck?.addEventListener('click', async () => {
-    const resp = await sendMsg({ action: 'PING_NATIVE' });
-    if (resp?.nativeStatus) {
-      state.nativeStatus = resp.nativeStatus;
-      renderSettings();
-      showToast(resp.nativeStatus.connected ? 'Native engine connected' : 'Companion not installed');
-    }
-  });
-
   els.clearCompletedBtn.addEventListener('click', async () => {
     await sendMsg({ action: 'CLEAR_COMPLETED_QUEUE' });
     await refreshState();
@@ -796,23 +769,6 @@ function wireEvents() {
   if (els.settingSkipAds) {
     els.settingSkipAds.addEventListener('click', () => {
       updateSetting({ skipAdVideos: state.settings.skipAdVideos === false });
-    });
-  }
-
-  if (els.settingProxy) {
-    const saveProxy = () => {
-      const val = els.settingProxy.value.trim();
-      if (val !== (state.settings.proxyUrl || '')) {
-        updateSetting({ proxyUrl: val });
-        showToast(val ? 'Proxy saved' : 'Proxy cleared');
-      }
-    };
-    els.settingProxy.addEventListener('blur', saveProxy);
-    els.settingProxy.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        els.settingProxy.blur();
-      }
     });
   }
 

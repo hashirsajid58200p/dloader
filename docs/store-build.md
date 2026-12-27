@@ -1,41 +1,54 @@
-# `STORE_BUILD` Sketch (Not Enabled)
+# Store Build (`npm run build:store`)
 
-`STORE_BUILD` is a compile-time flag in `scripts/build.mjs`:
+Dloader ships a dedicated store build pipeline (`STORE_BUILD=true`) that compiles store-compliant packages for Chrome/Edge Web Store and Firefox Add-ons (AMO) without maintaining a separate fork.
 
 ```bash
-STORE_BUILD=1 npm run build:js   # defines __STORE_BUILD__ === true
-npm run build                    # default: __STORE_BUILD__ === false
+npm run build:store
 ```
 
-**Do not enable it for normal development or the reliability proof.** The flag exists so a future store listing can compile out policy-sensitive code without maintaining a fork.
+Outputs:
+- `dist/store/chrome/` and `dist/store/dloader-<version>-chrome-store.zip`
+- `dist/store/firefox/` and `dist/store/dloader-<version>-firefox-store.zip`
 
 ---
 
-## What Would Be Compiled Out (Sketch)
+## What the Store Build Removes (Compile-Time Stripped)
 
-When `__STORE_BUILD__` is true, the intended future gates are:
+The store build does **not** hide restricted code behind a runtime flag. When `STORE_BUILD=true`:
 
-| Area | Why stores care | Suggested treatment |
+1. **Zero YouTube code, hosts, or wording:**
+   - `esbuild` replaces `src/background/youtube.js` with `scripts/store-stubs/youtube-stub.js` (empty no-ops).
+   - `src/content/page-hook.js` is replaced with `src/content/page-hook-store.js` (generic SPA route hook + Instagram/Facebook JSON media detector only).
+   - `__STORE_BUILD__` is defined as compile-time `true`, allowing esbuild dead-code elimination to strip all remaining YouTube branches, strings, thumbnail helpers, and message handlers from every bundle.
+   - `*://*.youtube.com/*` is removed from `content_scripts`.
+2. **No companion daemon or native messaging:**
+   - The `companion/` directory and `nativeMessaging` permission have been removed completely from the repository and all builds.
+3. **Unused permissions stripped:**
+   - `scripting` is removed from store manifests (it was only used by non-store page extraction).
+   - Duplicate `declarativeNetRequest` is removed in favor of `declarativeNetRequestWithHostAccess` on Chrome.
+   - `<all_urls>` is narrowed to `http://*/*` and `https://*/*`.
+
+---
+
+## Remaining Store Permissions & Justifications
+
+Every remaining permission in the store manifests has a direct, user-visible justification:
+
+| Permission | Browsers | Justification |
 | :--- | :--- | :--- |
-| YouTube / site-specific extractors that look like “download as video” helpers beyond generic link capture | Store policies on downloading third-party streaming media | Stub extractors; keep generic sniff of direct `.mp4` / `.m3u8` / `.mpd` the user already opened if policy allows |
-| Companion daemon / Native Messaging paths | Remote code / native host installs | Already behind `companion_enabled` (default off); store build would strip UI + IPC entirely |
-| Wide host permissions / `<all_urls>` content scripts | Permission prompts | Narrow matches; optional optional_permissions |
-| Any remaining DRM circumvention adjacent code | Hard ban | Already refuse Widevine / PlayReady / FairPlay / SAMPLE-AES / CENC — keep refusal, remove unused parsers if any |
-| Remote component fetch for yt-dlp EJS | Network + supply chain | N/A if companion is stripped |
-
-What **stays** in a store build:
-
-- Crash-only OPFS + journal Range/Segment engines  
-- Manager / popup IDM UI  
-- Chaos-proven resume / typed errors  
-- DRM detection that **refuses** protected streams  
+| `storage` | Chrome, Firefox | Persists user settings (parallel limit, speed limit, auto-resume) and download queue metadata locally. |
+| `unlimitedStorage` | Chrome, Firefox | Allows multi-gigabyte OPFS temporary chunk staging and IndexedDB crash journals without hitting default 5–10 MB quotas. |
+| `tabs` | Chrome, Firefox | Reads the active tab ID/URL when opening the popup to show detected media for that tab, and opens/focuses the Manager tab. |
+| `downloads` | Chrome, Firefox | Hands verified, assembled files from OPFS into the browser's native Downloads folder and verifies completed files on disk. |
+| `webRequest` | Chrome, Firefox | Observes HTTP/HTTPS media responses (MP4, WebM, HLS `.m3u8`, DASH `.mpd`) to detect playable formats and qualities. |
+| `webRequestBlocking` | Firefox only | Attaches temporary session `Referer`/`Origin` headers to Firefox worker fetches toward media CDNs during active downloads. |
+| `declarativeNetRequestWithHostAccess` | Chrome only | Registers temporary session-only `Referer`/`Origin` header rules on media CDN hosts during active downloads. |
+| `offscreen` | Chrome only | Hosts the dedicated OPFS + IndexedDB download engine worker in Chromium Manifest V3. |
+| `notifications` | Chrome, Firefox | Displays optional local notifications when a download completes or requires link refresh. |
+| `http://*/*`, `https://*/*` | Chrome, Firefox | Required to detect media streams and fetch byte ranges/segments on standard websites and media CDNs the user visits. |
 
 ---
 
-## Current Status
+## Verification
 
-- Flag is wired into esbuild `define` and declared in `src/types/chrome-env.d.ts`.  
-- No production feature branches on `__STORE_BUILD__` yet (Phase 1 placeholder).  
-- Enabling the flag today does **not** remove companion or extractors — that work is explicitly deferred.  
-
-When store packaging is scheduled, implement the table above behind `if (__STORE_BUILD__)` / dead-code elimination and add a CI job that builds both variants.
+`tests/phase5-store-build.test.mjs` runs `npm run build:store` and scans both the unpacked directories (`dist/store/chrome`, `dist/store/firefox`) and every file inside both packaged `.zip` archives to guarantee zero YouTube, companion, or `nativeMessaging` references survive.

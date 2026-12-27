@@ -7,6 +7,7 @@
     "build:css": "tailwindcss -i ./styles.src.css -o ./dist/styles.css --minify",
     "build:js": "node scripts/build.mjs",
     "build": "npm run build:css && npm run build:js",
+    "build:store": "npm run build:css && STORE_BUILD=true node scripts/build.mjs",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "node --test tests/*.test.mjs && node tools/testserver/selftest.mjs",

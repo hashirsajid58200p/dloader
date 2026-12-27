@@ -5,15 +5,15 @@ import { AppIcon } from './AppIcon';
 const CAPABILITIES = [
   {
     icon: 'ph:film-strip-duotone',
-    title: 'Direct, HLS, DASH & Split 4K A/V',
+    title: 'Direct, HLS, DASH & Split A/V',
     description:
-      'Parallel byte-range downloads plus full HLS (AES-128 key rotation, EXT-X-MAP, BYTERANGE), DASH manifests, and split 4K video + audio streams under one unified journal.',
+      'Parallel byte-range downloads plus full HLS (AES-128 key rotation, EXT-X-MAP, BYTERANGE), DASH manifests, and split video + audio streams under one unified journal.',
   },
   {
     icon: 'ph:cpu-duotone',
-    title: 'Constant-RAM MediaBunny Muxing',
+    title: 'Verified Constant-RAM Muxing',
     description:
-      'Streams completed segments directly from OPFS into a single MP4, WebM, or 320 kbps MP3 without ever buffering multi-gigabyte videos in browser RAM.',
+      'Streams completed segments from OPFS into MP4, WebM, original audio, or clearly labeled converted MP3 (capped at source quality), verifying container and track integrity before completion.',
   },
   {
     icon: 'ph:arrows-clockwise-duotone',
@@ -50,10 +50,10 @@ export function FeatureBento({ popupSrc }: { popupSrc: string }): React.ReactEle
           />
         </div>
         <div className="bento-popup-copy">
-          <h3>Every quality, one clean popup</h3>
+          <h3>Real qualities, one clean popup</h3>
           <p>
-            Pick 2160p 4K, 1080p 60fps, 320k MP3, subtitles, or cover thumbnails right from your
-            browser toolbar — zero scrollbar, zero clutter.
+            See exact detected resolution, frame rate, codec, and estimated size — plus original
+            audio first, converted MP3, subtitles, and thumbnails right from your toolbar.
           </p>
         </div>
       </SpotlightCard>

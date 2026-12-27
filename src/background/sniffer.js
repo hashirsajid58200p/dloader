@@ -19,7 +19,6 @@ import { getSettings as readSettings, listJobs, withStorageLock } from '../share
 import { parseDashManifest, parseHlsManifest } from './parsers.js';
 import { clearHeaderRules, registerHeaderRules } from './dnr.js';
 import { extractYoutubeVideoId, fetchFullYoutubeMedia, isYoutubeUrl } from './youtube.js';
-import { extractViaNative } from './native.js';
 
 // Bounded in-memory request header cache (short-lived within a single request lifecycle)
 const requestHeadersCache = new Map();
@@ -218,7 +217,7 @@ function normalizeDedupKey(url, protocol) {
   const clean = stripByteRangeParams(url);
   try {
     const u = new URL(clean);
-    if (u.hostname.includes('googlevideo.com')) {
+    if (!(typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__) && u.hostname.includes('googlevideo.com')) {
       return `yt_${u.searchParams.get('id') || ''}_${u.searchParams.get('itag') || ''}`;
     }
     if (u.hostname.includes('fbcdn.net') || u.hostname.includes('cdninstagram.com')) {
@@ -234,19 +233,21 @@ export function mergeMediaList(items, enriched) {
   const incomingRoot = getRootDomain(enriched.host || getHostname(enriched.sourceUrl));
   const incomingTitle = (enriched.title || '').trim().toLowerCase();
 
-  // If authoritative native/youtube card arrives, replace noisy fallback sniff entries
-  let workingItems = enriched.dedupKey.startsWith('youtube_') || enriched.dedupKey.startsWith('native_')
-    ? items.filter(
-      (x) => !x.dedupKey.startsWith('platform_youtube_sniff_') &&
-        (!x.dedupKey.startsWith('youtube_') || x.dedupKey === enriched.dedupKey)
-    )
-    : [...items];
+  let workingItems = [...items];
+  if (!(typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__)) {
+    if (enriched.dedupKey.startsWith('youtube_')) {
+      workingItems = items.filter(
+        (x) => !x.dedupKey.startsWith('platform_youtube_sniff_') &&
+          (!x.dedupKey.startsWith('youtube_') || x.dedupKey === enriched.dedupKey)
+      );
+    }
+  }
 
-  // Group streams belonging to the same active video (same dedupKey, same CDN root domain, or same title)
   const existingIdx = workingItems.findIndex((x) => {
     if (x.dedupKey === enriched.dedupKey) return true;
     const xRoot = getRootDomain(x.host || getHostname(x.sourceUrl));
-    if (incomingRoot && xRoot && incomingRoot === xRoot && incomingRoot !== 'youtube.com') return true;
+    const skipSameRoot = !(typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__) && incomingRoot === 'youtube.com';
+    if (incomingRoot && xRoot && incomingRoot === xRoot && !skipSameRoot) return true;
     const xTitle = (x.title || '').trim().toLowerCase();
     if (incomingTitle && incomingTitle.length >= 6 && incomingTitle !== 'video' && xTitle === incomingTitle) {
       return true;
@@ -340,8 +341,8 @@ export function mergeMediaList(items, enriched) {
 
     workingItems[existingIdx] = {
       ...prev,
-      dedupKey: enriched.dedupKey.startsWith('native_') || enriched.dedupKey.startsWith('youtube_') ? enriched.dedupKey : prev.dedupKey,
-      sourceUrl: enriched.protocol === 'native' ? enriched.sourceUrl : (prev.sourceUrl || enriched.sourceUrl),
+      dedupKey: !(typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__) && enriched.dedupKey.startsWith('youtube_') ? enriched.dedupKey : prev.dedupKey,
+      sourceUrl: prev.sourceUrl || enriched.sourceUrl,
       host: prev.host || enriched.host,
       title: enriched.title && enriched.title !== 'Video' ? enriched.title : prev.title,
       thumbnail: enriched.thumbnail || prev.thumbnail,
@@ -408,24 +409,22 @@ export async function upsertTabMedia(tabId, incoming) {
 
     if (enriched.formats.length === 0 && !enriched.isDrm) return;
 
-    // On YouTube tabs, strictly gate to open /watch or /shorts videoId only (never homepage/hover previews)
-    let currentTabUrl = meta.pageUrl || '';
-    if (!currentTabUrl) {
-      try {
-        const tab = await chrome.tabs.get(tabId);
-        currentTabUrl = tab?.url || '';
-      } catch {
-        // ignore
+    if (!(typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__)) {
+      let currentTabUrl = meta.pageUrl || '';
+      if (!currentTabUrl) {
+        try {
+          const tab = await chrome.tabs.get(tabId);
+          currentTabUrl = tab?.url || '';
+        } catch {
+          // ignore
+        }
       }
-    }
-    if (isYoutubeUrl(currentTabUrl)) {
-      const activeVid = extractYoutubeVideoId(currentTabUrl);
-      if (!activeVid) return;
-      if (
-        (enriched.dedupKey.startsWith('youtube_') && enriched.dedupKey !== `youtube_${activeVid}`) ||
-        (enriched.dedupKey.startsWith('native_') && !enriched.dedupKey.includes(activeVid))
-      ) {
-        return;
+      if (isYoutubeUrl(currentTabUrl)) {
+        const activeVid = extractYoutubeVideoId(currentTabUrl);
+        if (!activeVid) return;
+        if (enriched.dedupKey.startsWith('youtube_') && enriched.dedupKey !== `youtube_${activeVid}`) {
+          return;
+        }
       }
     }
 
@@ -468,7 +467,7 @@ async function handleSplitPlatformStream(tabId, url, contentType, contentLength,
   const u = new URL(url);
   const host = u.hostname.toLowerCase();
   const isMeta = host.includes('fbcdn.net') || host.includes('cdninstagram.com');
-  const isYoutube = host.includes('googlevideo.com');
+  const isYoutube = !(typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__) && host.includes('googlevideo.com');
   if (!isMeta && !isYoutube) return false;
 
   const mimeParam = (u.searchParams.get('mime') || contentType || '').toLowerCase();
@@ -555,9 +554,13 @@ async function handleSplitPlatformStream(tabId, url, contentType, contentLength,
     }
 
     await upsertTabMedia(tabId, {
-      dedupKey: isYoutube ? `platform_youtube_sniff_${tabId}` : `platform_meta_sniff_${tabId}`,
+      dedupKey: isYoutube && !(typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__)
+        ? `platform_youtube_sniff_${tabId}`
+        : `platform_meta_sniff_${tabId}`,
       sourceUrl: cleanUrl,
-      host: isYoutube ? 'youtube.com' : (host.includes('instagram') ? 'instagram.com' : 'facebook.com'),
+      host: isYoutube && !(typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__)
+        ? 'youtube.com'
+        : (host.includes('instagram') ? 'instagram.com' : 'facebook.com'),
       protocol: bestAudio ? 'split' : 'direct',
       headers,
       formats
@@ -821,17 +824,15 @@ export function initSniffer() {
         await clearTabMedia(tabId);
         await setTabMeta(tabId, { pageUrl: changeInfo.url });
 
-        const ytVid = extractYoutubeVideoId(changeInfo.url);
-        if (ytVid) {
-          const settings = await getSettings();
-          const extractPromise = settings.companion_enabled
-            ? extractViaNative(changeInfo.url, {}, settings.proxyUrl || '').then((m) => m || fetchFullYoutubeMedia(ytVid))
-            : fetchFullYoutubeMedia(ytVid);
-          extractPromise
-            .then((media) => {
-              if (media) upsertTabMedia(tabId, media);
-            })
-            .catch(() => {});
+        if (!(typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__)) {
+          const ytVid = extractYoutubeVideoId(changeInfo.url);
+          if (ytVid) {
+            fetchFullYoutubeMedia(ytVid)
+              .then((media) => {
+                if (media) upsertTabMedia(tabId, media);
+              })
+              .catch(() => {});
+          }
         }
       }
     }

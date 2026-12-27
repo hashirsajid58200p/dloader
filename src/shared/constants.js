@@ -5,15 +5,12 @@
 export const PRODUCT_NAME = 'Dloader';
 export const PRODUCT_FULL_NAME = 'Dloader — Video Downloader';
 export const FIREFOX_EXTENSION_ID = 'dloader@local.extension';
-export const NATIVE_HOST_NAME = 'com.dloader.host';
-export const COMPANION_DAEMON_URL = 'http://127.0.0.1:47921';
 
 export const STORAGE_KEYS = Object.freeze({
   JOB_INDEX: 'job_index',
   JOB_PREFIX: 'job_',
   HISTORY: 'dloader_history',
   SETTINGS: 'dloader_settings',
-  NATIVE_STATUS: 'dloader_native_status',
   DNR_RULES_MAP: 'dloader_dnr_rules',
   DNR_NEXT_ID: 'dloader_dnr_next_id',
   NOTIF_META_MAP: 'dloader_notif_meta',

@@ -37,8 +37,8 @@ const SCENARIOS: FaultScenario[] = [
     step4Code: 'durability: "strict" -> done',
     step4Meta: 'IndexedDB journal commits chunk #1 only after disk flush.',
     outcomeTitle: 'Zero silent corruption guarantee',
-    outcomeSub: 'No code path marks a chunk done before OPFS flush and CRC32 pass.',
-    outcomeBadge: '528/528 chaos passed · 0 corrupt',
+    outcomeSub: 'No code path marks a chunk done before OPFS flush, CRC32 check, and final media verification pass.',
+    outcomeBadge: 'OPFS flush + CRC32 + media verified',
   },
   {
     id: 'sigkill',
@@ -55,7 +55,7 @@ const SCENARIOS: FaultScenario[] = [
     step4Code: 'Resume from chunk #18 / 28',
     step4Meta: 'Recovery banner surfaces one-click Resume with 0 wasted gigabytes.',
     outcomeTitle: 'Exact resume from last durable boundary',
-    outcomeSub: '2 GiB SIGKILL benchmark overhead measured at max 1.012×.',
+    outcomeSub: 'Verified under 1.1× transfer overhead on Range-capable servers across Chrome and Firefox.',
     outcomeBadge: '0% progress lost · SHA-256 exact',
   },
   {

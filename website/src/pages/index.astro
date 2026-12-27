@@ -16,24 +16,14 @@ const githubHref = 'https://github.com/hashirsajid58200p/dloader';
 
 const showcaseSlides: ShowcaseSlide[] = [
   {
-    id: 'youtube',
-    label: 'YouTube 4K UHD',
-    url: 'https://www.youtube.com/watch?v=aqz-KE-bpKQ',
-    badge: '2160p 60fps + MP3',
-    headline: 'SD to 4K UHD split A/V + 320k MP3',
-    caption: 'Detects 8 video qualities, MP3/M4A audio, subtitles, and max-res thumbnails with zero floating widgets on the player.',
-    src: '/images/live/youtube-4k.png',
-    alt: 'Dloader popup open on YouTube Big Buck Bunny 4K 60fps listing 2160p 4K, 1440p, 1080p, 720p, 480p, Audio, Subs, and Thumb tabs',
-  },
-  {
     id: 'manager',
     label: 'Download Manager',
     url: 'chrome-extension://dloader/manager.html',
     badge: '64-Chunk Map',
-    headline: 'IDM-style Manager backed by the durable journal',
-    caption: 'Live per-chunk segment bar, throughput graph, per-job connection & speed caps, and instant completed file handoff.',
+    headline: 'IDM-style Manager backed by a durable journal',
+    caption: 'Live per-chunk segment bar, throughput graph, queue priority, per-job speed & connection caps, rename before saving, and verified file handoff.',
     src: '/images/live/download-manager.png',
-    alt: 'Dloader Download Manager showing live 64-chunk HLS segment bar, throughput graph, and completed verified MP4 and MP3 files',
+    alt: 'Dloader Download Manager showing live 64-chunk HLS segment bar, throughput graph, and completed verified media files',
   },
   {
     id: 'hls',
@@ -41,7 +31,7 @@ const showcaseSlides: ShowcaseSlide[] = [
     url: 'https://hlsjs.video-dev.org/demo/',
     badge: 'HLS · .m3u8',
     headline: 'Adaptive HLS playlists staged chunk-by-chunk',
-    caption: 'Parses master playlists (including AES-128 & EXT-X-MAP), stages every segment in OPFS, and remuxes at constant RAM.',
+    caption: 'Parses master playlists (including AES-128 & EXT-X-MAP), stages every segment in OPFS, remuxes at constant RAM, and verifies playback structure.',
     src: '/images/live/hls-demo.png',
     alt: 'Dloader popup open on live HLS.js demo detecting 1080p, 720p, 480p, 240p, and 184p HLS variants',
   },
@@ -54,6 +44,16 @@ const showcaseSlides: ShowcaseSlide[] = [
     caption: 'Splits Range-capable files across parallel connections and checks If-Range validators so resumes never splice mismatched files.',
     src: '/images/live/w3schools-direct.png',
     alt: 'Dloader popup open on W3Schools HTML5 Video page listing direct MP4 and OGG formats alongside the video player',
+  },
+  {
+    id: 'recovery',
+    label: 'Crash Recovery',
+    url: 'chrome-extension://dloader/manager.html#recovery',
+    badge: 'Auto-Resume',
+    headline: 'Resumes from the last verified chunk on reopen',
+    caption: 'After a crash, drop, or browser close, Dloader verifies the OPFS tail and auto-resumes active downloads while keeping user-paused jobs paused.',
+    src: '/images/manager-recovery.png',
+    alt: 'Dloader Download Manager showing crash-recovered resumable download state',
   },
 ];
 
@@ -77,9 +77,9 @@ const managerSlides: ManagerSlide[] = [
   {
     id: 'videos',
     label: 'Popup · Formats',
-    caption: 'Clean toolbar popup showing 2160p 4K through 144p, Audio (320k/192k/128k MP3 & M4A), Subtitles, and Thumbnails.',
+    caption: 'Clean toolbar popup listing exact detected video qualities (resolution, fps, codec, estimated size), original-first audio, converted MP3, subtitles, and thumbnails.',
     src: '/images/popup-videos-dark.png',
-    alt: 'Dloader dark Navy popup showing detected 4K video qualities',
+    alt: 'Dloader dark Navy popup showing detected video and audio qualities',
     wide: false,
   },
   {
@@ -102,12 +102,12 @@ const managerSlides: ManagerSlide[] = [
 
 const proofShots: ProofShot[] = [
   {
-    id: 'proof-youtube',
-    tag: 'youtube.com',
-    title: '4K 60fps split A/V & 320k MP3 in-browser',
-    caption: 'Detected 8 video resolutions up to 2160p 4K plus MP3/M4A audio and subtitles with zero page overlays.',
-    src: '/images/live/youtube-4k.png',
-    alt: 'Live Chromium capture of Dloader on YouTube 4K video',
+    id: 'proof-manager',
+    tag: 'manager.html',
+    title: 'Chunked progress, live speed graph & verified saves',
+    caption: 'Inspects every staged OPFS segment, enforces parallel & speed limits, and verifies assembled media before marking a download complete.',
+    src: '/images/live/download-manager.png',
+    alt: 'Live Chromium capture of Dloader Download Manager with chunk map and speed graph',
   },
   {
     id: 'proof-hls',
@@ -143,7 +143,7 @@ const proofShots: ProofShot[] = [
       <div class="hero-center">
         <a href="/download" class="hero-pill">
           <span class="hero-pill-dot" aria-hidden="true"></span>
-          <span>Dloader 0.1 &middot; Manifest V3 &middot; 528/528 Chaos Proven</span>
+          <span>Dloader 0.1 &middot; Manifest V3 &middot; Chrome &amp; Firefox</span>
         </a>
 
         <h1 class="hero-title">
@@ -159,9 +159,9 @@ const proofShots: ProofShot[] = [
         </h1>
 
         <p class="hero-sub">
-          Download direct MP4s, HLS, DASH, and split 4K A/V inside Chrome and Firefox with OPFS
-          staging and strict IndexedDB journaling — so crashes and drops resume from the last
-          verified chunk.
+          Download direct MP4/WebM, HLS, DASH, and split A/V streams you have the right to save
+          inside Chrome and Firefox — with OPFS staging, strict IndexedDB journaling, and
+          post-assembly verification so interrupted jobs resume cleanly and never save broken files.
         </p>
 
         <div class="hero-actions">
@@ -180,11 +180,11 @@ const proofShots: ProofShot[] = [
         <div class="hero-metrics">
           <span class="hero-metric">
             <AppIcon name="ph:check-circle-duotone" size={16} style={{ color: 'var(--teal)' }} />
-            <strong>528/528</strong> chaos passes
+            <strong>Post-assembly</strong> verified
           </span>
           <span class="hero-metric">
             <AppIcon name="ph:shield-check-duotone" size={16} style={{ color: 'var(--teal)' }} />
-            <strong>0</strong> silent corruptions
+            <strong>&lt; 1.1&times;</strong> resume overhead
           </span>
           <span class="hero-metric">
             <AppIcon name="ph:lock-key-duotone" size={16} style={{ color: 'var(--coral)' }} />
@@ -249,8 +249,8 @@ const proofShots: ProofShot[] = [
   <section class="section section-alt">
     <div class="container">
       <div class="section-head-center">
-        <h2>Verified live across global video platforms</h2>
-        <p>Every screenshot below is captured live in Chromium MV3. Click any card to inspect full size.</p>
+        <h2>Real Chromium MV3 captures</h2>
+        <p>Every screenshot below is captured directly from the extension running in Chromium MV3. Click any card to inspect full size.</p>
       </div>
 
       <ProofGallery client:visible shots={proofShots} />
@@ -277,7 +277,7 @@ const proofShots: ProofShot[] = [
         loading="lazy"
       />
       <h2>Stop watching large downloads restart at 92%.</h2>
-      <p>Free, MIT open-source, and 100% local for Chrome, Edge, Brave, and Firefox 128+.</p>
+      <p>Free, MIT open-source, and 100% local for Chrome, Edge, Brave, and Firefox 128+. Only download content you own or have the right to save.</p>
       <div class="closing-actions">
         <BrowserInstallCta client:visible size="lg" variant="coral" />
         <a

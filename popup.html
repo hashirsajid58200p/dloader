@@ -91,21 +91,6 @@
           </button>
         </div>
 
-        <!-- Native Engine Status -->
-        <div class="h-12 px-4 flex items-center justify-between gap-3">
-          <span class="text-[13px] font-medium text-ink leading-none">Engine</span>
-          <div class="flex items-center gap-2">
-            <span id="setting-engine-status" class="text-[11px] font-mono text-ink-muted leading-none">Checking…</span>
-            <button id="setting-engine-check" type="button" class="dl-btn dl-btn-md dl-btn-muted"><span class="dl-btn-label">Check</span></button>
-          </div>
-        </div>
-
-        <!-- Optional Proxy URL for VPN routing -->
-        <div class="h-12 px-4 flex items-center justify-between gap-3">
-          <span class="text-[13px] font-medium text-ink leading-none shrink-0">Proxy (VPN)</span>
-          <input id="setting-proxy" type="text" placeholder="socks5://127.0.0.1:1080" autocomplete="off" spellcheck="false" class="h-8 w-[196px] bg-raised border border-line rounded text-[11px] font-mono text-ink placeholder:text-ink-muted px-2.5 focus:outline-none focus:border-line-strong" />
-        </div>
-
         <!-- Parallel threads -->
         <div class="h-12 px-4 flex items-center justify-between gap-3">
           <span class="text-[13px] font-medium text-ink leading-none">Parallel threads</span>
@@ -143,7 +128,7 @@
         </div>
       </div>
 
-      <p class="text-[11px] text-ink-muted px-1 leading-snug">Downloads save to the browser default Downloads folder. Open Manager for chunk map and speed graphs.</p>
+      <p class="text-[11px] text-ink-muted px-1 leading-snug">Downloads save to the browser default Downloads folder. Only download content you own or have the right to save.</p>
 
       <div class="bg-surface border border-line rounded-lg divide-y divide-line">
         <button id="setting-shortcuts" type="button" class="w-full h-12 px-4 flex items-center justify-between text-left hover:bg-raised transition-colors rounded-t-lg">
@@ -168,6 +153,8 @@
     <!-- Quiet toast feedback -->
     <div id="toast" class="hidden pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded bg-raised border border-line-strong text-[12px] font-medium text-ink shadow-sm z-30 whitespace-nowrap"></div>
   </main>
+
+  <div class="px-3 py-1 border-t border-line bg-base text-[10px] text-ink-muted text-center leading-tight shrink-0">Only download content you own or have the right to save.</div>
 
   <!-- Bottom Navigation -->
   <nav id="bottom-nav" class="h-14 bg-surface border-t border-line px-3 flex items-center justify-around gap-1 shrink-0">

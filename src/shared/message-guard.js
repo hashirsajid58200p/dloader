@@ -5,23 +5,21 @@
 
 import { isIgnoredMediaUrl } from './schema.js';
 
-const ALLOWED_PAGE_WINDOW_TYPES = new Set([
-  'DLOADER_ROUTE_CHANGE',
-  'DLOADER_YOUTUBE_PLAYER_RAW',
-  'DLOADER_PLATFORM_MEDIA'
-]);
+const ALLOWED_PAGE_WINDOW_TYPES = new Set(
+  typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__
+    ? ['DLOADER_ROUTE_CHANGE', 'DLOADER_PLATFORM_MEDIA']
+    : ['DLOADER_ROUTE_CHANGE', 'DLOADER_YOUTUBE_PLAYER_RAW', 'DLOADER_PLATFORM_MEDIA']
+);
 
 const ALLOWED_PAGE_PROTOCOLS = new Set(['direct', 'hls', 'dash', 'split']);
 const ALLOWED_EXTS = new Set(['mp4', 'webm', 'mkv', 'mov', 'm4v', 'ogg', 'ogv', 'm4a', 'mp3', 'ts']);
 
 /** Actions that an unprivileged web-tab content script may always send (tab-scoped read/report only). */
-const CONTENT_DISCOVERY_ACTIONS = new Set([
-  'PAGE_META_UPDATE',
-  'REPORT_PLATFORM_MEDIA',
-  'REPORT_YOUTUBE_RAW',
-  'CLEAR_TAB_MEDIA',
-  'GET_MY_TAB_MEDIA'
-]);
+const CONTENT_DISCOVERY_ACTIONS = new Set(
+  typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__
+    ? ['PAGE_META_UPDATE', 'REPORT_PLATFORM_MEDIA', 'CLEAR_TAB_MEDIA', 'GET_MY_TAB_MEDIA']
+    : ['PAGE_META_UPDATE', 'REPORT_PLATFORM_MEDIA', 'REPORT_YOUTUBE_RAW', 'CLEAR_TAB_MEDIA', 'GET_MY_TAB_MEDIA']
+);
 
 /** Actions that a web-tab content script may ONLY invoke when inlineButton is explicitly enabled AND backed by tab store. */
 const CONTENT_INLINE_DOWNLOAD_ACTIONS = new Set([
@@ -104,6 +102,7 @@ export function shouldClearOnRouteChange(prevUrl, nextUrl) {
  * @returns {string | null}
  */
 function extractYoutubeVidFromUrl(pageUrl) {
+  if (typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__) return null;
   try {
     const u = new URL(pageUrl);
     if (!u.hostname.toLowerCase().includes('youtube.com')) return null;
@@ -209,10 +208,10 @@ export function sanitizePlatformMediaPayload(payload, pageUrl) {
 
   const sourceUrl = sanitizeHttpUrl(payload.sourceUrl) || pageHttp || cleanFormats[0]?.url || '';
   const dedupKey = clampText(payload.dedupKey, 200);
-  // Never allow a web page to spoof authoritative native_ or youtube_ dedupKeys
-  const safeDedupKey = dedupKey && !dedupKey.startsWith('native_') && !dedupKey.startsWith('youtube_')
-    ? dedupKey
-    : '';
+  const blockedPrefix = typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__
+    ? dedupKey.startsWith('native_')
+    : (dedupKey.startsWith('native_') || dedupKey.startsWith('youtube_'));
+  const safeDedupKey = dedupKey && !blockedPrefix ? dedupKey : '';
 
   return {
     ok: true,
@@ -265,7 +264,7 @@ export function validatePageWindowMessage(eventData, eventOrigin, pageUrl) {
     return { ok: true, type, url: pageUrl };
   }
 
-  if (type === 'DLOADER_YOUTUBE_PLAYER_RAW') {
+  if (!(typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__) && type === 'DLOADER_YOUTUBE_PLAYER_RAW') {
     const activeVid = extractYoutubeVidFromUrl(pageUrl);
     const p = eventData.payload;
     const vid = typeof p?.videoId === 'string' ? p.videoId : '';

@@ -40,7 +40,9 @@ export { compareValidators } from '../shared/source-descriptor.js';
  */
 export async function probeValidators(url, headers = {}, signal) {
   const reqHeaders = { ...(headers || {}) };
-  const creds = String(url || '').includes('googlevideo.com') ? 'omit' : 'include';
+  const creds = !(typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__) && String(url || '').includes('googlevideo.com')
+    ? 'omit'
+    : 'include';
   // Prefer a tiny ranged GET so CDNs that ignore or reject HEAD still return validators
   try {
     const head = await fetch(url, {
@@ -146,7 +148,9 @@ export async function refreshJobUrl(job, opts = {}) {
       pageUrl: job?.sourceUrl || job?.pageUrl || ''
     });
 
-  const fetchYoutube = opts.fetchYoutube || ((videoId) => fetchFullYoutubeMedia(videoId));
+  const fetchYoutube = !(typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__)
+    ? (opts.fetchYoutube || ((videoId) => fetchFullYoutubeMedia(videoId)))
+    : null;
   const headers = sanitizeHeadersForPersistence(descriptor.headers || job?.headers || {});
 
   try {
@@ -158,11 +162,11 @@ export async function refreshJobUrl(job, opts = {}) {
     let nextHeaders = { ...headers };
 
     const extractor = descriptor.extractor || 'direct';
-    const videoId = descriptor.params?.videoId
-      || extractYoutubeVideoId(descriptor.pageUrl || '')
-      || extractYoutubeVideoId(descriptor.url || '');
+    const videoId = !(typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__)
+      ? (descriptor.params?.videoId || extractYoutubeVideoId(descriptor.pageUrl || '') || extractYoutubeVideoId(descriptor.url || ''))
+      : null;
 
-    if (extractor === 'youtube' || videoId) {
+    if (!(typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__) && (extractor === 'youtube' || videoId)) {
       if (!videoId) {
         return failRefresh(ERROR_CODES.URL_EXPIRED, 'Link expired — Open the video page to continue');
       }

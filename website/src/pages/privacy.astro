@@ -11,8 +11,8 @@ import BaseLayout from '../layouts/BaseLayout.astro';
     <div class="container">
       <h1>100% Local Privacy</h1>
       <p>
-        Dloader has zero analytics, zero telemetry beacons, zero accounts, and zero remote backend
-        servers. Every byte stays strictly inside your browser profile.
+        Dloader has zero analytics, zero telemetry beacons, zero accounts, zero external companion
+        apps, and zero remote backend servers. Every byte stays strictly inside your browser profile.
       </p>
     </div>
   </section>
@@ -23,13 +23,14 @@ import BaseLayout from '../layouts/BaseLayout.astro';
         <h2>What Dloader Stores Locally</h2>
         <ul>
           <li><strong>Settings &amp; job metadata:</strong> Stored locally in <code class="mono">chrome.storage.local</code> and <code class="mono">chrome.storage.session</code>.</li>
-          <li><strong>Chunk staging &amp; crash journals:</strong> Unfinished chunks are staged in the browser’s Origin Private File System (OPFS) and journaled in local IndexedDB until verified handoff into your Downloads folder.</li>
+          <li><strong>Chunk staging &amp; crash journals:</strong> Unfinished chunks are staged in the browser’s Origin Private File System (OPFS) and journaled in local IndexedDB until post-assembly verification and handoff into your Downloads folder.</li>
           <li><strong>Cookie-free source descriptors:</strong> Saved URL refresh descriptors explicitly strip <code class="mono">Cookie</code> and <code class="mono">Authorization</code> headers before persistence.</li>
+          <li><strong>Clearing data:</strong> Removing the extension or clearing its site data deletes all partial downloads and journals automatically.</li>
         </ul>
       </div>
 
       <div class="doc-card">
-        <h2>Permissions Explained</h2>
+        <h2>Permissions Explained (Store Build)</h2>
         <div style="overflow-x:auto;">
           <table class="perm-table">
             <thead>
@@ -41,27 +42,35 @@ import BaseLayout from '../layouts/BaseLayout.astro';
             <tbody>
               <tr>
                 <td><code>storage</code> &amp; <code>unlimitedStorage</code></td>
-                <td>Persist local settings, IndexedDB crash journals, and multi-gigabyte OPFS temporary staging files.</td>
+                <td>Persist local settings, IndexedDB crash journals, and multi-gigabyte OPFS temporary staging files without arbitrary 5–10 MB caps.</td>
               </tr>
               <tr>
-                <td><code>tabs</code> &amp; <code>scripting</code></td>
-                <td>Inspect the active tab when you open Dloader, run page media-detection hooks, and open the Download Manager tab.</td>
+                <td><code>tabs</code></td>
+                <td>Identify the active tab when you open the popup to list detected media for that tab, and open or focus the Download Manager tab.</td>
               </tr>
               <tr>
                 <td><code>downloads</code></td>
-                <td>Hand off verified files from OPFS into your browser’s default Downloads folder and detect missing completed files.</td>
+                <td>Hand off verified, assembled files from OPFS into your browser’s default Downloads folder and check whether completed files still exist on disk.</td>
               </tr>
               <tr>
-                <td><code>webRequest</code> &amp; <code>declarativeNetRequest</code></td>
-                <td>Detect HLS/DASH manifests and attach temporary session-only <code>Referer</code>/<code>Origin</code> rules for media CDN hosts during active downloads.</td>
+                <td><code>webRequest</code> (+ <code>webRequestBlocking</code> on Firefox)</td>
+                <td>Observe standard HTTP/HTTPS media requests (MP4, WebM, HLS, DASH) and attach temporary session <code>Referer</code>/<code>Origin</code> headers on Firefox worker fetches.</td>
+              </tr>
+              <tr>
+                <td><code>declarativeNetRequestWithHostAccess</code> (Chromium)</td>
+                <td>Register temporary session-only <code>Referer</code>/<code>Origin</code> header rules for media CDN hosts during active downloads.</td>
               </tr>
               <tr>
                 <td><code>offscreen</code> (Chromium)</td>
-                <td>Host the dedicated OPFS + IndexedDB download worker in Manifest V3.</td>
+                <td>Host the dedicated OPFS + IndexedDB download worker in Chromium Manifest V3.</td>
               </tr>
               <tr>
-                <td><code>notifications</code> &amp; <code>nativeMessaging</code></td>
-                <td>Optional completion/refresh alerts and opt-in local companion bridge (disabled by default).</td>
+                <td><code>notifications</code></td>
+                <td>Show optional local desktop notifications when downloads finish or require a page refresh.</td>
+              </tr>
+              <tr>
+                <td><code>http://*/*</code> &amp; <code>https://*/*</code></td>
+                <td>Detect media streams and fetch byte ranges/segments on standard websites and CDNs you visit.</td>
               </tr>
             </tbody>
           </table>
@@ -69,11 +78,12 @@ import BaseLayout from '../layouts/BaseLayout.astro';
       </div>
 
       <div class="doc-card">
-        <h2>DRM &amp; Honest Limits</h2>
+        <h2>Content Rights, DRM &amp; Honest Limits</h2>
         <p>
-          Dloader explicitly detects and refuses DRM-protected streams (Widevine, PlayReady,
-          FairPlay, SAMPLE-AES, and CENC). Incognito/Private windows use ephemeral browser storage
-          and are clearly flagged as non-resumable in the UI.
+          <strong>Responsible use:</strong> You must only download content that you own or have the
+          right to save. Dloader explicitly detects and refuses DRM-protected streams (Widevine,
+          PlayReady, FairPlay, SAMPLE-AES, and CENC). Incognito/Private windows use ephemeral
+          browser storage and are clearly flagged as non-resumable in the UI.
         </p>
       </div>
     </div>

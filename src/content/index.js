@@ -56,16 +56,19 @@ import {
   // ----- Strict Open-Video & Ad Gating -----
 
   function isYoutubeHost() {
+    if (typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__) return false;
     return window.location.hostname.includes('youtube.com');
   }
 
   function isYoutubeOpenVideoPage() {
+    if (typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__) return true;
     if (!isYoutubeHost()) return true;
     const p = window.location.pathname;
     return p.startsWith('/watch') || p.startsWith('/shorts/');
   }
 
   function isYoutubeAdPlaying() {
+    if (typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__) return false;
     if (!isYoutubeHost()) return false;
     const player = document.querySelector('.html5-video-player');
     if (!player) return false;
@@ -184,14 +187,17 @@ import {
   }
 
   function getCleanTitle() {
-    if (isYoutubeHost()) {
+    if (!(typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__) && isYoutubeHost()) {
       const h1 = document.querySelector('ytd-watch-metadata h1, h1.ytd-video-primary-info-renderer');
       if (h1?.textContent?.trim()) return h1.textContent.trim();
     }
     const ogTitle = document.querySelector('meta[property="og:title"]')?.getAttribute('content');
     const h1Title = document.querySelector('main h1, article h1, h1.title, h1')?.textContent?.trim();
     const raw = (ogTitle || h1Title || document.title || 'Video').trim();
-    return raw.replace(/^\(\d+\)\s*/, '').replace(/\s*[-|•]\s*YouTube$/i, '').trim() || 'Video';
+    if (!(typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__)) {
+      return raw.replace(/^\(\d+\)\s*/, '').replace(/\s*[-|•]\s*YouTube$/i, '').trim() || 'Video';
+    }
+    return raw.replace(/^\(\d+\)\s*/, '').trim() || 'Video';
   }
 
   function getJsonLdThumbnail() {
@@ -214,7 +220,7 @@ import {
   }
 
   function getThumbnail(video) {
-    if (isYoutubeHost()) {
+    if (!(typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__) && isYoutubeHost()) {
       const u = new URL(window.location.href);
       const vid = u.pathname.startsWith('/shorts/') ? u.pathname.split('/')[2] : u.searchParams.get('v');
       if (vid) return `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
@@ -1228,6 +1234,7 @@ import {
    * temporary-addon reload / late inject). Scrape embedded JSON from page scripts.
    */
   function scrapeYoutubePlayerResponseFromDom() {
+    if (typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__) return null;
     if (!isYoutubeOpenVideoPage()) return null;
     try {
       const vid = new URL(window.location.href).searchParams.get('v')
@@ -1295,6 +1302,7 @@ import {
   }
 
   function reportScrapedYoutubeIfNeeded() {
+    if (typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__) return;
     const scraped = scrapeYoutubePlayerResponseFromDom();
     if (!scraped?.videoId) return;
     safeSendMessage({
@@ -1336,7 +1344,7 @@ import {
       return;
     }
 
-    if (validated.type === 'DLOADER_YOUTUBE_PLAYER_RAW') {
+    if (!(typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__) && validated.type === 'DLOADER_YOUTUBE_PLAYER_RAW') {
       safeSendMessage({
         action: 'REPORT_YOUTUBE_RAW',
         videoId: validated.videoId,
@@ -1406,7 +1414,7 @@ import {
     chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       if (msg?.action === 'COLLECT_PAGE_MEDIA') {
         scanAndReportPage();
-        if (isYoutubeHost()) {
+        if (!(typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__) && isYoutubeHost()) {
           window.postMessage({ type: 'DLOADER_REQUEST_YOUTUBE_EXTRACT' }, '*');
         }
         sendResponse({ ok: true });

@@ -5,10 +5,8 @@ export const DEFAULT_SETTINGS = {
   inlineButton: false,
   uiDefaultsVersion: 2,
   skipAdVideos: true,
-  companion_enabled: false,
   /** When true (default), recovered downloads auto-resume after reopen; user-paused jobs stay paused. */
   auto_resume_recovered: true,
-  proxyUrl: '',
   threads: 4,
   maxParallelDownloads: 2,
   speedLimitBps: 0,
@@ -394,16 +392,17 @@ export function buildThumbnailOptions(media) {
   const rawThumb = media.thumbnail || '';
   const srcUrl = media.sourceUrl || '';
 
-  // YouTube videos get crisp Max Res (1280x720) + HD (480x360) options
-  const ytMatch = /(?:youtube\.com\/(?:watch\?.*v=|shorts\/|embed\/)|youtu\.be\/|i\.ytimg\.com\/vi\/)([a-zA-Z0-9_-]{11})/.exec(
-    `${srcUrl} ${rawThumb}`
-  );
-  if (ytMatch) {
-    const vid = ytMatch[1];
-    return [
-      { label: 'Max Res', meta: 'JPG · 1280×720', ext: 'jpg', url: `https://i.ytimg.com/vi/${vid}/maxresdefault.jpg`, fallbackUrl: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg` },
-      { label: 'Standard HD', meta: 'JPG · 480×360', ext: 'jpg', url: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg` }
-    ];
+  if (!(typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__)) {
+    const ytMatch = /(?:youtube\.com\/(?:watch\?.*v=|shorts\/|embed\/)|youtu\.be\/|i\.ytimg\.com\/vi\/)([a-zA-Z0-9_-]{11})/.exec(
+      `${srcUrl} ${rawThumb}`
+    );
+    if (ytMatch) {
+      const vid = ytMatch[1];
+      return [
+        { label: 'Max Res', meta: 'JPG · 1280×720', ext: 'jpg', url: `https://i.ytimg.com/vi/${vid}/maxresdefault.jpg`, fallbackUrl: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg` },
+        { label: 'Standard HD', meta: 'JPG · 480×360', ext: 'jpg', url: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg` }
+      ];
+    }
   }
 
   if (!rawThumb) return [];

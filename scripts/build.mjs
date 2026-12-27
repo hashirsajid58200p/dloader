@@ -9,20 +9,35 @@ const baseManifest = JSON.parse(fs.readFileSync('manifest.json', 'utf8'));
 
 const STORE_BUILD = process.env.STORE_BUILD === '1' || process.env.STORE_BUILD === 'true';
 const DIST_ROOT = path.resolve('dist');
-const CHROME_DIR = path.join(DIST_ROOT, 'chrome');
-const FIREFOX_DIR = path.join(DIST_ROOT, 'firefox');
+const OUT_ROOT = STORE_BUILD ? path.join(DIST_ROOT, 'store') : DIST_ROOT;
+const CHROME_DIR = path.join(OUT_ROOT, 'chrome');
+const FIREFOX_DIR = path.join(OUT_ROOT, 'firefox');
+const CHROME_ZIP_OUT = path.join(OUT_ROOT, `dloader-${pkg.version}-chrome-store.zip`);
 const FIREFOX_ZIP_OUT = process.env.DLOADER_FIREFOX_OUT
   ? path.resolve(process.env.DLOADER_FIREFOX_OUT)
-  : path.join(DIST_ROOT, `dloader-${pkg.version}-firefox.zip`);
+  : STORE_BUILD
+    ? path.join(OUT_ROOT, `dloader-${pkg.version}-firefox-store.zip`)
+    : path.join(DIST_ROOT, `dloader-${pkg.version}-firefox.zip`);
 
 const sharedEntries = [
   { in: 'src/content/index.js', out: 'content.js' },
-  { in: 'src/content/page-hook.js', out: 'page-hook.js' },
+  { in: STORE_BUILD ? 'src/content/page-hook-store.js' : 'src/content/page-hook.js', out: 'page-hook.js' },
   { in: 'src/popup/index.js', out: 'popup.js' },
   { in: 'src/engine/worker.js', out: 'engine.worker.js' }
 ];
 
 const BUILD_STAMP = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
+const YOUTUBE_STUB_PATH = path.resolve('scripts/store-stubs/youtube-stub.js');
+
+const storeStripPlugin = {
+  name: 'dloader-store-strip',
+  setup(build) {
+    if (!STORE_BUILD) return;
+    build.onResolve({ filter: /(?:^|\/)youtube\.js$/ }, () => ({
+      path: YOUTUBE_STUB_PATH
+    }));
+  }
+};
 
 async function bundleFile(entryPoint, outfile, define = {}) {
   await esbuild.build({
@@ -35,6 +50,7 @@ async function bundleFile(entryPoint, outfile, define = {}) {
     minify: true,
     sourcemap: false,
     legalComments: 'none',
+    plugins: [storeStripPlugin],
     define: {
       __STORE_BUILD__: STORE_BUILD ? 'true' : 'false',
       __BUILD_STAMP__: JSON.stringify(BUILD_STAMP),
@@ -56,6 +72,18 @@ function copyDirRecursive(src, dst) {
 function buildChromeManifest(manifest) {
   const cm = structuredClone(manifest);
   cm.version = pkg.version;
+  cm.permissions = (cm.permissions || []).filter(
+    (p) => p !== 'nativeMessaging' && p !== 'declarativeNetRequest'
+  );
+  if (STORE_BUILD) {
+    cm.permissions = cm.permissions.filter((p) => p !== 'scripting');
+    if (Array.isArray(cm.content_scripts)) {
+      cm.content_scripts = cm.content_scripts.map((cs) => ({
+        ...cs,
+        matches: (cs.matches || []).filter((m) => !/youtube\.com|youtu\.be/i.test(m))
+      }));
+    }
+  }
   return cm;
 }
 
@@ -63,8 +91,15 @@ function buildFirefoxManifest(chromeManifest) {
   const ff = structuredClone(chromeManifest);
   ff.version = pkg.version;
   ff.permissions = (ff.permissions || []).filter(
-    (p) => p !== 'offscreen' && p !== 'declarativeNetRequestWithHostAccess'
+    (p) =>
+      p !== 'offscreen' &&
+      p !== 'declarativeNetRequest' &&
+      p !== 'declarativeNetRequestWithHostAccess' &&
+      p !== 'nativeMessaging'
   );
+  if (STORE_BUILD) {
+    ff.permissions = ff.permissions.filter((p) => p !== 'scripting');
+  }
   // Firefox MV3 still allows blocking webRequest — needed to inject Referer/Origin on
   // moz-extension Worker fetches where DNR modifyHeaders often does not apply.
   if (!ff.permissions.includes('webRequestBlocking')) {
@@ -82,9 +117,9 @@ function buildFirefoxManifest(chromeManifest) {
   if (Array.isArray(ff.content_scripts)) {
     ff.content_scripts = ff.content_scripts.map((cs) => ({
       ...cs,
-      matches: cs.matches.map((m) => (m === '<all_urls>' ? 'http://*/*' : m)).concat(
-        cs.matches.includes('<all_urls>') ? ['https://*/*'] : []
-      )
+      matches: (cs.matches || [])
+        .filter((m) => !STORE_BUILD || !/youtube\.com|youtu\.be/i.test(m))
+        .flatMap((m) => (m === '<all_urls>' ? ['http://*/*', 'https://*/*'] : [m]))
     }));
   }
   if (Array.isArray(ff.web_accessible_resources)) {
@@ -132,9 +167,10 @@ async function build() {
   await bundleFile('src/manager/index.js', path.join(CHROME_DIR, 'manager.js'), { __IS_FIREFOX__: 'false' });
   await bundleFile('src/offscreen/index.js', path.join(CHROME_DIR, 'offscreen.js'), { __IS_FIREFOX__: 'false' });
   copyCommonAssets(CHROME_DIR, ['popup.html', 'manager.html', 'offscreen.html']);
+  const chromeManifest = buildChromeManifest(baseManifest);
   fs.writeFileSync(
     path.join(CHROME_DIR, 'manifest.json'),
-    JSON.stringify(buildChromeManifest(baseManifest), null, 2) + '\n'
+    JSON.stringify(chromeManifest, null, 2) + '\n'
   );
 
   // 3. Firefox-specific bundles (Event Page + Persistent Manager Worker Host)
@@ -143,17 +179,25 @@ async function build() {
   copyCommonAssets(FIREFOX_DIR, ['popup.html', 'manager.html']);
   fs.writeFileSync(
     path.join(FIREFOX_DIR, 'manifest.json'),
-    JSON.stringify(buildFirefoxManifest(baseManifest), null, 2) + '\n'
+    JSON.stringify(buildFirefoxManifest(chromeManifest), null, 2) + '\n'
   );
 
-  // 4. Zip Firefox MV3 package to configurable path (default: dist/dloader-<version>-firefox.zip)
+  // 4. Zip packages
   fs.mkdirSync(path.dirname(FIREFOX_ZIP_OUT), { recursive: true });
   if (fs.existsSync(FIREFOX_ZIP_OUT)) fs.unlinkSync(FIREFOX_ZIP_OUT);
   execFileSync('zip', ['-rq', FIREFOX_ZIP_OUT, '.'], { cwd: FIREFOX_DIR });
 
+  if (STORE_BUILD) {
+    if (fs.existsSync(CHROME_ZIP_OUT)) fs.unlinkSync(CHROME_ZIP_OUT);
+    execFileSync('zip', ['-rq', CHROME_ZIP_OUT, '.'], { cwd: CHROME_DIR });
+  }
+
   console.log(`Dloader build complete (STORE_BUILD=${STORE_BUILD}).`);
   console.log(`  Chrome unpacked -> ${CHROME_DIR}`);
   console.log(`  Firefox unpacked -> ${FIREFOX_DIR}`);
+  if (STORE_BUILD) {
+    console.log(`  Chrome store zip -> ${CHROME_ZIP_OUT}`);
+  }
   console.log(`  Firefox zip -> ${FIREFOX_ZIP_OUT}`);
 }
 

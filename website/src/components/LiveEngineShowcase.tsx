@@ -14,7 +14,7 @@ export interface ShowcaseSlide {
 }
 
 export function LiveEngineShowcase({ slides }: { slides: ShowcaseSlide[] }): React.ReactElement {
-  const [activeId, setActiveId] = useState(slides[0]?.id ?? 'youtube');
+  const [activeId, setActiveId] = useState(slides[0]?.id ?? 'manager');
   const current = slides.find((s) => s.id === activeId) ?? slides[0]!;
 
   return (

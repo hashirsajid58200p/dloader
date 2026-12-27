@@ -65,22 +65,10 @@ import {
   getTabMedia,
   initSniffer,
   setTabMeta,
-  tabExtractedKey,
   upsertTabMedia
 } from './sniffer.js';
 import { refreshJobUrl } from './url-refresh.js';
 import { buildYoutubeMediaFromResponses, extractYoutubeVideoId, fetchFullYoutubeMedia } from './youtube.js';
-import {
-  attachNativeJobCallbacks,
-  cancelNativeDownload,
-  extractViaNative,
-  fetchNativeJobs,
-  openNativePath,
-  pauseNativeDownload,
-  pingNativeHost,
-  resumeNativeDownload,
-  startNativeDownload
-} from './native.js';
 
 let directPollTimer = null;
 /** @type {Set<string>} */
@@ -210,15 +198,6 @@ async function handleBootstrap(reason) {
   }
 
   await runRecoveryPass(reason);
-
-  const settings = await getSettings();
-  if (settings.companion_enabled) {
-    pingNativeHost(reason === 'installed')
-      .then((st) => {
-        if (st?.connected) syncPersistedNativeJobs().catch(() => {});
-      })
-      .catch(() => {});
-  }
 }
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -355,9 +334,7 @@ if (chrome.notifications?.onClicked) {
     consumeNotificationMeta(notifId)
       .then((meta) => {
         if (!meta) return;
-        if (meta.filePath) {
-          openNativePath(meta.filePath, true);
-        } else if (meta.downloadId) {
+        if (meta.downloadId) {
           chrome.downloads.show(meta.downloadId);
         }
       })
@@ -454,124 +431,7 @@ function ensureDirectDownloadPoller() {
   }, 500);
 }
 
-// ----- Companion Job Callbacks (Active Only When settings.companion_enabled === true) -----
-
-function createNativeJobCallbacks(jobId, fallbackFilename, fallbackTotal = 0, fallbackCtx = null) {
-  return {
-    onProgress(p) {
-      updateJob(jobId, {
-        status: p.status || 'downloading',
-        progress: p.progress ?? 0,
-        speedBps: p.speedBps ?? 0,
-        eta: p.eta ?? 0,
-        downloadedBytes: p.downloadedBytes ?? 0,
-        totalBytes: p.totalBytes ?? fallbackTotal,
-        segmentsDone: p.segmentsDone ?? 0,
-        segmentsTotal: p.segmentsTotal ?? 0,
-        error: p.error || ''
-      }).catch(() => {});
-    },
-    async onFallbackBrowser(reason) {
-      if (!fallbackCtx || !fallbackCtx.format?.url) {
-        await updateJob(jobId, { status: 'error', speedBps: 0, eta: 0, error: reason || 'Host unreachable' });
-        return;
-      }
-      const isStrictNative =
-        fallbackCtx.format.protocol === 'native' ||
-        fallbackCtx.format.protocol === 'native_mp3' ||
-        fallbackCtx.format.protocol === 'native_audio';
-      if (isStrictNative) {
-        await updateJob(jobId, {
-          status: 'error',
-          speedBps: 0,
-          eta: 0,
-          error: reason || 'Enable Proxy URL in Settings for VPN'
-        });
-        return;
-      }
-      await updateJob(jobId, { engine: 'browser', status: 'downloading', progress: 0, error: '' });
-      await runBrowserDownloadJob(jobId, fallbackCtx);
-    },
-    async onComplete(info) {
-      const done = await updateJob(jobId, {
-        status: 'completed',
-        progress: 100,
-        speedBps: 0,
-        eta: 0,
-        error: '',
-        filename: info.filename || fallbackFilename,
-        filePath: info.filePath || '',
-        totalBytes: info.sizeBytes || fallbackTotal
-      });
-      if (done) {
-        await addHistoryEntry(done);
-        flashBadge('✓', '#16A34A');
-        const sz = formatBytes(done.totalBytes);
-        sendNotification('Download complete', `${done.filename}${sz ? ` (${sz})` : ''}`, { filePath: done.filePath });
-      }
-    },
-    async onError(error) {
-      await updateJob(jobId, { status: 'error', speedBps: 0, eta: 0, error });
-      flashBadge('!', '#DC2626');
-      sendNotification('Download failed', `${fallbackFilename}: ${error}`);
-    }
-  };
-}
-
-async function syncPersistedNativeJobs() {
-  const settings = await getSettings();
-  if (!settings.companion_enabled) return;
-
-  const remoteJobs = await fetchNativeJobs();
-  if (!remoteJobs) return;
-
-  for (const [jid, rj] of Object.entries(remoteJobs)) {
-    const existing = await getJob(jid);
-    if (!existing) {
-      if (rj.status === 'completed') continue;
-      await putJob({
-        id: jid,
-        title: rj.title || rj.filename || 'Video',
-        filename: rj.filename || 'video.mp4',
-        quality: rj.quality || '',
-        ext: rj.ext || 'mp4',
-        host: rj.host || '',
-        sourceUrl: '',
-        protocol: 'native',
-        engine: 'native',
-        status: rj.status || 'paused',
-        progress: rj.progress || 0,
-        speedBps: rj.speedBps || 0,
-        eta: rj.eta || 0,
-        downloadedBytes: rj.downloadedBytes || 0,
-        totalBytes: rj.totalBytes || 0,
-        segmentsDone: rj.segmentsDone || 0,
-        segmentsTotal: rj.segmentsTotal || 0,
-        downloadId: null,
-        filePath: rj.filePath || '',
-        error: rj.error || '',
-        createdAt: Math.round((rj.updatedAt || Date.now() / 1000) * 1000)
-      });
-    } else if (existing.engine === 'native' && (existing.status !== rj.status || existing.progress !== rj.progress)) {
-      await updateJob(jid, {
-        status: rj.status || existing.status,
-        progress: rj.progress ?? existing.progress,
-        speedBps: rj.speedBps ?? 0,
-        eta: rj.eta ?? 0,
-        downloadedBytes: rj.downloadedBytes ?? existing.downloadedBytes,
-        totalBytes: rj.totalBytes || existing.totalBytes,
-        filePath: rj.filePath || existing.filePath,
-        error: rj.error || ''
-      });
-    }
-
-    if (rj.status === 'downloading' || rj.status === 'muxing' || rj.status === 'waiting') {
-      attachNativeJobCallbacks(jid, createNativeJobCallbacks(jid, rj.filename || 'video.mp4', rj.totalBytes || 0));
-    }
-  }
-}
-
-// ----- Unified Download Dispatcher (Browser Engine Primary; Optional Companion Behind Flag) -----
+// ----- Unified Download Dispatcher (100% In-Browser Durable Engine) -----
 
 /**
  * Detect whether the active window is incognito (ephemeral storage — downloads not reliably resumable).
@@ -666,30 +526,12 @@ async function startDownloadJob({
     };
   }
   const settings = await getSettings();
-  const companionEnabled = Boolean(settings.companion_enabled);
-  const nativeStatus = companionEnabled
-    ? await pingNativeHost(false)
-    : { connected: false, disabled: true };
 
   const jobId = createId('job');
   const filename = customFilename
     ? sanitizeCustomFilename(customFilename, format.ext || 'mp4')
     : sanitizeFilename(media.title, format.label, format.ext || 'mp4');
   const incognito = await detectIncognitoContext();
-
-  const isNativeFormat =
-    format.protocol === 'native' ||
-    format.protocol === 'native_mp3' ||
-    format.protocol === 'native_audio';
-
-  const shouldUseNative =
-    companionEnabled &&
-    nativeStatus.connected &&
-    (isNativeFormat ||
-      format.protocol === 'hls' ||
-      format.protocol === 'split' ||
-      format.protocol === 'mp3' ||
-      media.host === 'youtube.com');
 
   const sourceDescriptor = buildSourceDescriptor({
     media,
@@ -701,7 +543,7 @@ async function startDownloadJob({
 
   const existingJobs = await listJobs();
   const maxParallel = Math.max(1, Math.min(10, Math.round(Number(settings.maxParallelDownloads) || DEFAULT_SETTINGS.maxParallelDownloads)));
-  const shouldQueue = !shouldUseNative && !isNativeFormat && countActiveBrowserJobs(existingJobs) >= maxParallel;
+  const shouldQueue = countActiveBrowserJobs(existingJobs) >= maxParallel;
   const maxOrder = existingJobs.reduce((m, j) => Math.max(m, Number(j.queueOrder) || 0), 0);
   const jobConnections = Math.max(1, Math.min(16, Number(connections) || Number(settings.threads) || 4));
   const jobSpeedLimit = Math.max(0, Number(speedLimitBps) || 0);
@@ -716,7 +558,7 @@ async function startDownloadJob({
     host: media.host || '',
     sourceUrl: descFields.sourceUrl || format.url || media.sourceUrl,
     protocol: format.protocol || 'direct',
-    engine: shouldUseNative ? 'native' : 'browser',
+    engine: 'browser',
     priority: normalizePriority(priority),
     queueOrder: maxOrder + 1,
     connections: jobConnections,
@@ -756,33 +598,6 @@ async function startDownloadJob({
   }
 
   const browserCtx = { media, format, filename, settings, connections: jobConnections, speedLimitBps: jobSpeedLimit };
-  if (shouldUseNative) {
-    const targetUrl = isNativeFormat ? (media.sourceUrl || format.url) : format.url;
-    const started = await startNativeDownload(
-      {
-        jobId,
-        url: targetUrl,
-        filename,
-        title: media.title || 'Video',
-        host: media.host || '',
-        format,
-        headers: descFields.headers,
-        proxy: settings.proxyUrl || '',
-        threads: settings.threads || 8
-      },
-      createNativeJobCallbacks(jobId, filename, job.totalBytes, browserCtx)
-    );
-    if (started) return { success: true, jobId, engine: 'native', incognito };
-  }
-
-  if (isNativeFormat && (!companionEnabled || !nativeStatus.connected)) {
-    const errMsg = companionEnabled
-      ? 'Companion offline — cannot download native-only format'
-      : 'Companion disabled (enable companion_enabled in settings for native-only format)';
-    await updateJob(jobId, { status: 'error', error: errMsg });
-    return { success: false, error: errMsg };
-  }
-
   return await runBrowserDownloadJob(jobId, browserCtx);
 }
 
@@ -873,12 +688,16 @@ async function resumeBrowserJob(jobId, opts = {}) {
       const refreshed = await refreshJobUrl(job, {
         previousValidators: job.validators || null,
         getTabMedia: async (tabId) => getTabMedia(tabId),
-        fetchYoutube: async (videoId) => {
-          const preferredTab = job.sourceDescriptor?.params?.tabId ?? null;
-          const viaTab = await extractYoutubeViaTabScript(videoId, preferredTab);
-          if (viaTab?.formats?.length) return viaTab;
-          return await fetchFullYoutubeMedia(videoId);
-        }
+        ...(!(typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__)
+          ? {
+              fetchYoutube: async (videoId) => {
+                const preferredTab = job.sourceDescriptor?.params?.tabId ?? null;
+                const viaTab = await extractYoutubeViaTabScript(videoId, preferredTab);
+                if (viaTab?.formats?.length) return viaTab;
+                return await fetchFullYoutubeMedia(videoId);
+              }
+            }
+          : {})
       });
       if (!refreshed.ok) {
         await updateJob(jobId, {
@@ -1148,6 +967,7 @@ chrome.commands.onCommand.addListener(async (command) => {
  * @param {number | null} [preferredTabId]
  */
 async function extractYoutubeViaTabScript(videoId, preferredTabId = null) {
+  if (typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__) return null;
   if (!videoId || !chrome.scripting?.executeScript) return null;
   let targetTabId = null;
   try {
@@ -1273,18 +1093,7 @@ async function extractYoutubeViaTabScript(videoId, preferredTabId = null) {
 }
 
 async function extractYoutubeBestForTab(tabId, url, videoId, pageResponse = null, playerJsUrl = '') {
-  const settings = await getSettings();
-  if (settings.companion_enabled) {
-    const nativeMedia = await extractViaNative(
-      url || `https://www.youtube.com/watch?v=${videoId}`,
-      {},
-      settings.proxyUrl || ''
-    );
-    if (nativeMedia) {
-      await upsertTabMedia(tabId, { ...nativeMedia, host: 'youtube.com' });
-      return nativeMedia;
-    }
-  }
+  if (typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__) return null;
   if (!pageResponse) {
     const viaTab = await extractYoutubeViaTabScript(videoId, tabId);
     if (viaTab) {
@@ -1307,28 +1116,6 @@ async function extractYoutubeBestForTab(tabId, url, videoId, pageResponse = null
   return null;
 }
 
-async function triggerUniversalNativeExtract(tabId, pageUrl, force = false) {
-  if (tabId == null || !pageUrl || !pageUrl.startsWith('http')) return;
-  const settings = await getSettings();
-  if (!settings.companion_enabled) return;
-  if (extractYoutubeVideoId(pageUrl)) return;
-
-  const key = tabExtractedKey(tabId);
-  if (!force) {
-    const prev = await chrome.storage.session.get(key);
-    if (prev[key] === pageUrl) return;
-  }
-  await chrome.storage.session.set({ [key]: pageUrl });
-
-  const status = await pingNativeHost(false);
-  if (!status?.connected) return;
-
-  const nativeMedia = await extractViaNative(pageUrl, { referer: pageUrl }, settings.proxyUrl || '').catch(() => null);
-  if (nativeMedia && nativeMedia.formats?.length > 0) {
-    await upsertTabMedia(tabId, nativeMedia);
-  }
-}
-
 // ----- Runtime Message Router -----
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -1347,6 +1134,25 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     });
     if (!auth.allowed) {
       sendResponse({ ok: false, success: false, error: auth.reason || 'Forbidden' });
+      return;
+    }
+
+    if (!(typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__) && msg.action === 'REPORT_YOUTUBE_RAW') {
+      if (sender.tab?.id != null && msg.videoId) {
+        const tabYtVid = extractYoutubeVideoId(sender.tab.url || '');
+        if (!tabYtVid || tabYtVid !== msg.videoId) {
+          sendResponse({ ok: false, error: 'Video ID mismatch' });
+          return;
+        }
+        await extractYoutubeBestForTab(
+          sender.tab.id,
+          sender.tab.url,
+          msg.videoId,
+          msg.playerResponse,
+          msg.playerJsUrl || ''
+        );
+      }
+      sendResponse({ ok: true });
       return;
     }
 
@@ -1381,9 +1187,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             ...(ignoredAdUrls.length > 0 ? { ignoredAdUrls } : {}),
             pageUrl: pUrl
           });
-          if (msg.hasVideo && !msg.isDrm && pUrl) {
-            triggerUniversalNativeExtract(sender.tab.id, pUrl, false).catch(() => {});
-          }
         }
         sendResponse({ ok: true });
         return;
@@ -1395,25 +1198,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           if (sanitized.ok && sanitized.media) {
             await upsertTabMedia(sender.tab.id, sanitized.media);
           }
-        }
-        sendResponse({ ok: true });
-        return;
-      }
-
-      case 'REPORT_YOUTUBE_RAW': {
-        if (sender.tab?.id != null && msg.videoId) {
-          const tabYtVid = extractYoutubeVideoId(sender.tab.url || '');
-          if (!tabYtVid || tabYtVid !== msg.videoId) {
-            sendResponse({ ok: false, error: 'YouTube videoId mismatch' });
-            return;
-          }
-          await extractYoutubeBestForTab(
-            sender.tab.id,
-            sender.tab.url,
-            msg.videoId,
-            msg.playerResponse,
-            msg.playerJsUrl || ''
-          );
         }
         sendResponse({ ok: true });
         return;
@@ -1436,15 +1220,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           return;
         }
         let media = await getTabMedia(tabId);
-        const ytVid = extractYoutubeVideoId(sender.tab?.url || '');
-        const hasAuthYt = media.some((m) => m.dedupKey === `youtube_${ytVid}` || m.dedupKey?.startsWith('native_'));
-        const needsYt = ytVid && (
-          !hasAuthYt ||
-          (media[0]?.formats || []).filter((f) => f.hasVideo !== false).length <= 1
-        );
-        if (needsYt) {
-          await extractYoutubeBestForTab(tabId, sender.tab?.url, ytVid);
-          media = await getTabMedia(tabId);
+        if (!(typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__)) {
+          const ytVid = extractYoutubeVideoId(sender.tab?.url || '');
+          const hasAuthYt = media.some((m) => m.dedupKey === `youtube_${ytVid}`);
+          const needsYt = ytVid && (
+            !hasAuthYt ||
+            (media[0]?.formats || []).filter((f) => f.hasVideo !== false).length <= 1
+          );
+          if (needsYt) {
+            await extractYoutubeBestForTab(tabId, sender.tab?.url, ytVid);
+            media = await getTabMedia(tabId);
+          }
         }
         const queue = await listJobs();
         const activeJobs = queue.filter((j) => j.status === 'downloading' || j.status === 'muxing' || j.status === 'paused');
@@ -1455,45 +1241,32 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case 'GET_TAB_STATE': {
         const tabId = msg.tabId;
         const settings = await getSettings();
-        if (settings.companion_enabled) {
-          await syncPersistedNativeJobs().catch(() => {});
-        }
         let media = await getTabMedia(tabId);
-        try {
-          const tab = tabId != null ? await chrome.tabs.get(tabId) : null;
-          const ytVid = extractYoutubeVideoId(tab?.url || '');
-          const hasAuthYt = media.some((m) => m.dedupKey === `youtube_${ytVid}` || m.dedupKey?.startsWith('native_'));
-          const needsYt = Boolean(
-            ytVid &&
-              (!hasAuthYt ||
-                (media[0]?.formats || []).filter((f) => f.hasVideo !== false).length <= 1)
-          );
-          if (needsYt && tabId != null) {
-            await extractYoutubeBestForTab(tabId, tab?.url || '', ytVid);
-            media = await getTabMedia(tabId);
+        if (!(typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__)) {
+          try {
+            const tab = tabId != null ? await chrome.tabs.get(tabId) : null;
+            const ytVid = extractYoutubeVideoId(tab?.url || '');
+            const hasAuthYt = media.some((m) => m.dedupKey === `youtube_${ytVid}`);
+            const needsYt = Boolean(
+              ytVid &&
+                (!hasAuthYt ||
+                  (media[0]?.formats || []).filter((f) => f.hasVideo !== false).length <= 1)
+            );
+            if (needsYt && tabId != null) {
+              await extractYoutubeBestForTab(tabId, tab?.url || '', ytVid);
+              media = await getTabMedia(tabId);
+            }
+          } catch {
+            // ignore tab access errors
           }
-        } catch {
-          // ignore tab access errors
         }
-        const [queue, history, nativeStatus, recoveryBanner] = await Promise.all([
+        const [queue, history, recoveryBanner] = await Promise.all([
           listJobs(),
           getHistory(),
-          settings.companion_enabled ? pingNativeHost(false) : Promise.resolve({ connected: false, disabled: true }),
           getRecoveryBanner()
         ]);
         const incognito = await detectIncognitoContext();
-        sendResponse({ media, queue, history, settings, nativeStatus, recoveryBanner, incognito });
-        return;
-      }
-
-      case 'PING_NATIVE': {
-        const settings = await getSettings();
-        if (!settings.companion_enabled) {
-          sendResponse({ ok: true, nativeStatus: { connected: false, disabled: true } });
-          return;
-        }
-        const nativeStatus = await pingNativeHost(true);
-        sendResponse({ ok: true, nativeStatus });
+        sendResponse({ media, queue, history, settings, recoveryBanner, incognito });
         return;
       }
 
@@ -1506,16 +1279,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case 'RESCAN_TAB': {
         const tabId = msg.tabId;
         if (tabId != null) {
-          try {
-            const tab = await chrome.tabs.get(tabId);
-            const ytVid = extractYoutubeVideoId(tab?.url || '');
-            if (ytVid) {
-              await extractYoutubeBestForTab(tabId, tab.url, ytVid);
-            } else if (tab?.url && tab.url.startsWith('http')) {
-              await triggerUniversalNativeExtract(tabId, tab.url, true);
+          if (!(typeof __STORE_BUILD__ !== 'undefined' && __STORE_BUILD__)) {
+            try {
+              const tab = await chrome.tabs.get(tabId);
+              const ytVid = extractYoutubeVideoId(tab?.url || '');
+              if (ytVid) {
+                await extractYoutubeBestForTab(tabId, tab.url, ytVid);
+              }
+            } catch {
+              // ignore
             }
-          } catch {
-            // ignore
           }
           try {
             await chrome.tabs.sendMessage(tabId, { action: 'COLLECT_PAGE_MEDIA' });
@@ -1610,11 +1383,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case 'PAUSE_JOB': {
         const job = await getJob(msg.jobId);
         if (job) {
-          if (job.engine === 'native') {
-            await pauseNativeDownload(job.id);
-          } else {
-            sendToEngineHost({ action: 'PAUSE_ENGINE_JOB', jobId: job.id }).catch(() => {});
-          }
+          sendToEngineHost({ action: 'PAUSE_ENGINE_JOB', jobId: job.id }).catch(() => {});
           await updateJob(job.id, { status: 'paused', state: 'paused', speedBps: 0, eta: 0, error: '', recovered: false, userPaused: true });
           await drainQueue().catch(() => {});
         }
@@ -1632,11 +1401,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             job.status === 'waiting' ||
             job.status === 'waiting_network'
           ) {
-            if (job.engine === 'native') {
-              await pauseNativeDownload(job.id);
-            } else {
-              sendToEngineHost({ action: 'PAUSE_ENGINE_JOB', jobId: job.id }).catch(() => {});
-            }
+            sendToEngineHost({ action: 'PAUSE_ENGINE_JOB', jobId: job.id }).catch(() => {});
             await updateJob(job.id, {
               status: 'paused',
               state: 'paused',
@@ -1684,39 +1449,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case 'RESUME_JOB': {
         const job = await getJob(msg.jobId);
         if (job) {
-          if (job.engine === 'native') {
-            const settings = await getSettings();
-            const fallbackPayload = job.sourceUrl
-              ? {
-                  url: job.sourceUrl,
-                  filename: job.filename,
-                  format: job.format,
-                  headers: job.headers || {},
-                  proxy: settings.proxyUrl || '',
-                  threads: settings.threads || 8,
-                  progress: job.progress || 0,
-                  downloadedBytes: job.downloadedBytes || 0,
-                  totalBytes: job.totalBytes || 0
-                }
-              : null;
-            const resumed = await resumeNativeDownload(
-              job.id,
-              fallbackPayload,
-              createNativeJobCallbacks(
-                job.id,
-                job.filename,
-                job.totalBytes || 0,
-                job.media && job.format ? { media: job.media, format: job.format, filename: job.filename, settings } : null
-              )
-            );
-            if (resumed) {
-              await updateJob(job.id, { status: 'downloading', state: 'downloading', error: '', recovered: false, userPaused: false });
-            } else {
-              await updateJob(job.id, { status: 'error', state: 'failed', error: 'Companion offline — cannot resume' });
-            }
-            sendResponse({ ok: Boolean(resumed) });
-            return;
-          }
           const res = await resumeBrowserJob(job.id, {
             forceRefresh: Boolean(msg.forceRefresh) || job.status === 'needs_refresh',
             acceptRestart: Boolean(msg.acceptRestart)
@@ -1851,13 +1583,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case 'CANCEL_JOB': {
         const job = await getJob(msg.jobId);
         if (job) {
-          if (job.engine === 'native') {
-            cancelNativeDownload(job.id);
-          } else {
-            if (job.downloadId) await chrome.downloads.cancel(job.downloadId).catch(() => {});
-            sendToEngineHost({ action: 'CANCEL_ENGINE_JOB', jobId: job.id }).catch(() => {});
-            await clearHeaderRules(job.id);
-          }
+          if (job.downloadId) await chrome.downloads.cancel(job.downloadId).catch(() => {});
+          sendToEngineHost({ action: 'CANCEL_ENGINE_JOB', jobId: job.id }).catch(() => {});
+          await clearHeaderRules(job.id);
           await deleteJob(job.id);
           await drainQueue().catch(() => {});
           await syncGlobalDownloadBadge(await listJobs());
@@ -1868,36 +1596,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       case 'RETRY_JOB': {
         const job = await getJob(msg.jobId);
-        if (job && job.engine === 'native') {
-          const settings = await getSettings();
-          const resumed = await resumeNativeDownload(
-            job.id,
-            job.sourceUrl
-              ? {
-                  url: job.sourceUrl,
-                  filename: job.filename,
-                  format: job.format,
-                  headers: job.headers || {},
-                  proxy: settings.proxyUrl || '',
-                  threads: settings.threads || 8,
-                  progress: job.progress || 0,
-                  downloadedBytes: job.downloadedBytes || 0,
-                  totalBytes: job.totalBytes || 0
-                }
-              : null,
-            createNativeJobCallbacks(
-              job.id,
-              job.filename,
-              job.totalBytes || 0,
-              job.media && job.format ? { media: job.media, format: job.format, filename: job.filename, settings } : null
-            )
-          );
-          if (resumed) {
-            await updateJob(job.id, { status: 'downloading', error: '' });
-            sendResponse({ success: true, jobId: job.id });
-            return;
-          }
-        }
         if (job && job.media && job.format) {
           sendToEngineHost({ action: 'CANCEL_ENGINE_JOB', jobId: job.id }).catch(() => {});
           await clearHeaderRules(job.id);
@@ -1918,10 +1616,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       case 'CLEAR_COMPLETED_QUEUE': {
-        const removed = await clearFinishedJobs();
-        for (const j of removed) {
-          if (j.engine === 'native') cancelNativeDownload(j.id);
-        }
+        await clearFinishedJobs();
         await syncGlobalDownloadBadge(await listJobs());
         sendResponse({ ok: true });
         return;
@@ -1934,9 +1629,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       case 'OPEN_DOWNLOAD': {
-        if (msg.filePath) {
-          openNativePath(msg.filePath, false);
-        } else if (msg.downloadId) {
+        if (msg.downloadId) {
           await chrome.downloads.open(msg.downloadId).catch(() => {});
         }
         sendResponse({ ok: true });
@@ -1944,9 +1637,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       case 'SHOW_DOWNLOAD': {
-        if (msg.filePath) {
-          openNativePath(msg.filePath, true);
-        } else if (msg.downloadId) {
+        if (msg.downloadId) {
           chrome.downloads.show(msg.downloadId);
         }
         sendResponse({ ok: true });
