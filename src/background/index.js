@@ -11,6 +11,7 @@ import {
   buildThumbnailOptions,
   createId,
   formatBytes,
+  sanitizeCustomFilename,
   sanitizeFilename
 } from '../shared/schema.js';
 import {
@@ -53,6 +54,12 @@ import {
   runRecoveryPass as runRecoveryPassCore,
   saveRecoveryBanner
 } from './recovery.js';
+import {
+  countActiveBrowserJobs,
+  normalizePriority,
+  selectJobsToDemote,
+  selectJobsToStart
+} from './queue-scheduler.js';
 import {
   clearTabMedia,
   getTabMedia,
@@ -167,6 +174,7 @@ async function _runRecoveryPassImpl(reason = 'startup') {
   if (result.hasUnfinishedWorkerJobs && reason !== 'host_respawn') {
     await ensureEngineHost().catch(() => {});
   }
+  await drainQueue().catch(() => {});
 
   if (result.recoveredCount > 0) {
     flashBadge('↻', '#F0B020');
@@ -361,15 +369,18 @@ if (chrome.notifications?.onClicked) {
 
 async function saveProcessedBlob(jobId, { blobUrl, filename, sizeBytes, expectedSize = null, stagedHandoff = false, restartReason = '', fallbackWarning = '' }) {
   try {
+    // Always honor any rename performed before saving
+    const latestJob = await getJob(jobId);
+    const finalFilename = latestJob?.filename || filename;
     const downloadId = await chrome.downloads.download({
       url: blobUrl,
-      filename,
+      filename: finalFilename,
       saveAs: false,
       conflictAction: 'uniquify'
     });
     await updateJob(jobId, {
       downloadId,
-      filename,
+      filename: finalFilename,
       totalBytes: sizeBytes || 0,
       expectedSize: expectedSize ?? sizeBytes ?? 0,
       stagedHandoff: Boolean(stagedHandoff),
@@ -576,7 +587,77 @@ async function detectIncognitoContext() {
   }
 }
 
-async function startDownloadJob({ media, format, tabId = null }) {
+// ----- Queue Parallel-Limit & Priority Scheduler -----
+
+let drainInFlight = null;
+
+async function drainQueue() {
+  if (drainInFlight) return await drainInFlight;
+  drainInFlight = _drainQueueImpl().finally(() => {
+    drainInFlight = null;
+  });
+  return await drainInFlight;
+}
+
+async function _drainQueueImpl() {
+  const settings = await getSettings();
+  const maxParallel = Math.max(1, Math.min(10, Math.round(Number(settings.maxParallelDownloads) || DEFAULT_SETTINGS.maxParallelDownloads)));
+  let jobs = await listJobs();
+
+  // 1. If user lowered maxParallelDownloads below active count, demote lowest-priority active downloads back to queued
+  const toDemote = selectJobsToDemote(jobs, maxParallel);
+  for (const j of toDemote) {
+    if (startingJobIds.has(j.id)) continue;
+    await sendToEngineHost({ action: 'PAUSE_ENGINE_JOB', jobId: j.id }).catch(() => {});
+    await updateJob(j.id, {
+      status: 'queued',
+      state: 'queued',
+      speedBps: 0,
+      eta: 0,
+      userPaused: false,
+      recovered: false,
+      error: 'Queued — waiting for parallel slot'
+    });
+  }
+
+  // 2. Fill available parallel slots with highest-priority queued jobs
+  jobs = await listJobs();
+  const toStart = selectJobsToStart(jobs, maxParallel);
+  for (const j of toStart) {
+    if (startingJobIds.has(j.id)) continue;
+    if ((j.downloadedBytes || 0) > 0 || (j.segmentsDone || 0) > 0 || j.hasStartedEngine) {
+      await resumeBrowserJob(j.id, { forceRefresh: false }).catch(() => {});
+    } else if (j.media && j.format) {
+      await updateJob(j.id, {
+        status: 'downloading',
+        state: 'downloading',
+        userPaused: false,
+        error: '',
+        hasStartedEngine: true,
+        lastActivityAt: Date.now()
+      });
+      await runBrowserDownloadJob(j.id, {
+        media: j.media,
+        format: j.format,
+        filename: j.filename,
+        settings,
+        connections: j.connections || settings.threads || 4,
+        speedLimitBps: j.speedLimitBps || 0
+      }).catch(() => {});
+    }
+  }
+  await syncGlobalDownloadBadge(await listJobs());
+}
+
+async function startDownloadJob({
+  media,
+  format,
+  tabId = null,
+  priority = 'normal',
+  customFilename = '',
+  speedLimitBps = 0,
+  connections = 0
+}) {
   if (media?.isDrm || format?.isDrm) {
     return {
       success: false,
@@ -591,7 +672,9 @@ async function startDownloadJob({ media, format, tabId = null }) {
     : { connected: false, disabled: true };
 
   const jobId = createId('job');
-  const filename = sanitizeFilename(media.title, format.label, format.ext || 'mp4');
+  const filename = customFilename
+    ? sanitizeCustomFilename(customFilename, format.ext || 'mp4')
+    : sanitizeFilename(media.title, format.label, format.ext || 'mp4');
   const incognito = await detectIncognitoContext();
 
   const isNativeFormat =
@@ -616,31 +699,46 @@ async function startDownloadJob({ media, format, tabId = null }) {
   });
   const descFields = jobFieldsFromDescriptor(sourceDescriptor);
 
+  const existingJobs = await listJobs();
+  const maxParallel = Math.max(1, Math.min(10, Math.round(Number(settings.maxParallelDownloads) || DEFAULT_SETTINGS.maxParallelDownloads)));
+  const shouldQueue = !shouldUseNative && !isNativeFormat && countActiveBrowserJobs(existingJobs) >= maxParallel;
+  const maxOrder = existingJobs.reduce((m, j) => Math.max(m, Number(j.queueOrder) || 0), 0);
+  const jobConnections = Math.max(1, Math.min(16, Number(connections) || Number(settings.threads) || 4));
+  const jobSpeedLimit = Math.max(0, Number(speedLimitBps) || 0);
+
   const job = {
     id: jobId,
     title: media.title || 'Video',
     filename,
+    thumbnail: media.thumbnail || '',
     quality: format.label || '',
     ext: format.ext || 'mp4',
     host: media.host || '',
     sourceUrl: descFields.sourceUrl || format.url || media.sourceUrl,
     protocol: format.protocol || 'direct',
     engine: shouldUseNative ? 'native' : 'browser',
-    status: 'downloading',
-    state: 'downloading',
+    priority: normalizePriority(priority),
+    queueOrder: maxOrder + 1,
+    connections: jobConnections,
+    speedLimitBps: jobSpeedLimit,
+    hasStartedEngine: !shouldQueue,
+    status: shouldQueue ? 'queued' : 'downloading',
+    state: shouldQueue ? 'queued' : 'downloading',
     userPaused: false,
     progress: 0,
     speedBps: 0,
     eta: 0,
     downloadedBytes: 0,
-    totalBytes: format.sizeBytes || 0,
+    totalBytes: format.sizeBytes || format.estimatedBytes || 0,
     segmentsDone: 0,
     segmentsTotal: 0,
     downloadId: null,
     filePath: '',
-    error: incognito
-      ? 'Incognito: this download is not resumable after the window closes (ephemeral storage)'
-      : '',
+    error: shouldQueue
+      ? 'Queued — waiting for parallel slot'
+      : (incognito
+          ? 'Incognito: this download is not resumable after the window closes (ephemeral storage)'
+          : ''),
     headers: descFields.headers,
     format,
     media,
@@ -653,7 +751,11 @@ async function startDownloadJob({ media, format, tabId = null }) {
   await putJob(job);
   await syncGlobalDownloadBadge(await listJobs());
 
-  const browserCtx = { media, format, filename, settings };
+  if (shouldQueue) {
+    return { success: true, jobId, engine: 'browser', queued: true, incognito };
+  }
+
+  const browserCtx = { media, format, filename, settings, connections: jobConnections, speedLimitBps: jobSpeedLimit };
   if (shouldUseNative) {
     const targetUrl = isNativeFormat ? (media.sourceUrl || format.url) : format.url;
     const started = await startNativeDownload(
@@ -684,7 +786,7 @@ async function startDownloadJob({ media, format, tabId = null }) {
   return await runBrowserDownloadJob(jobId, browserCtx);
 }
 
-async function runBrowserDownloadJob(jobId, { media, format, filename, settings }) {
+async function runBrowserDownloadJob(jobId, { media, format, filename, settings, connections = 0, speedLimitBps = 0 }) {
   const headers = sanitizeHeadersForPersistence(media.headers || {});
   // Only media CDN URLs — never the watch page host (would break YouTube Innertube detection).
   const targetUrls = [format.url, format.audioUrl].filter(Boolean);
@@ -695,6 +797,7 @@ async function runBrowserDownloadJob(jobId, { media, format, filename, settings 
   // Visible before engine ack so Queue/Manager never look frozen on silent "Starting…"
   await updateJob(jobId, {
     error: 'Connecting to download engine…',
+    hasStartedEngine: true,
     lastActivityAt: Date.now()
   });
 
@@ -710,8 +813,9 @@ async function runBrowserDownloadJob(jobId, { media, format, filename, settings 
         pageUrl: media.sourceUrl || '',
         format,
         headers,
-        threads: settings.threads || 4,
-        speedLimitBps: settings.speedLimitBps || 0
+        threads: connections || settings.threads || 4,
+        speedLimitBps: Math.max(0, Number(speedLimitBps) || 0),
+        globalSpeedLimitBps: Math.max(0, Number(settings.speedLimitBps) || 0)
       },
       {
         ensureAlive: true,
@@ -731,6 +835,7 @@ async function runBrowserDownloadJob(jobId, { media, format, filename, settings 
       errorCode: 'handoff_failed',
       error: err?.message || 'Engine host failed to start'
     });
+    drainQueue().catch(() => {});
     return { success: false, error: err?.message };
   } finally {
     startingJobIds.delete(jobId);
@@ -840,6 +945,7 @@ async function resumeBrowserJob(jobId, opts = {}) {
     errorCode: '',
     recovered: false,
     userPaused: false,
+    hasStartedEngine: true,
     lastActivityAt: Date.now()
   });
 
@@ -858,8 +964,9 @@ async function resumeBrowserJob(jobId, opts = {}) {
         title: job.title || job.filename,
         host: job.host || '',
         pageUrl: job.media?.sourceUrl || job.sourceDescriptor?.pageUrl || '',
-        threads: settings.threads || 4,
-        speedLimitBps: settings.speedLimitBps || 0
+        threads: job.connections || settings.threads || 4,
+        speedLimitBps: Math.max(0, Number(job.speedLimitBps) || 0),
+        globalSpeedLimitBps: Math.max(0, Number(settings.speedLimitBps) || 0)
       },
       {
         ensureAlive: true,
@@ -975,6 +1082,7 @@ chrome.downloads.onChanged.addListener(async (delta) => {
       }
       await clearHeaderRules(job.id);
       flashBadge('!', '#DC2626');
+      drainQueue().catch(() => {});
       return;
     }
 
@@ -984,7 +1092,8 @@ chrome.downloads.onChanged.addListener(async (delta) => {
       progress: 100,
       speedBps: 0,
       eta: 0,
-      totalBytes: actualSize
+      totalBytes: actualSize,
+      completedAt: Date.now()
     });
     await clearHeaderRules(job.id);
     if (job.stagedHandoff) {
@@ -998,6 +1107,7 @@ chrome.downloads.onChanged.addListener(async (delta) => {
       const sz = formatBytes(actualSize);
       sendNotification('Download complete', `${completed.filename}${sz ? ` (${sz})` : ''}`, { downloadId: delta.id });
     }
+    drainQueue().catch(() => {});
   } else if (delta.state?.current === 'interrupted') {
     const err = delta.error?.current || 'Download interrupted';
     await updateJob(job.id, {
@@ -1016,6 +1126,7 @@ chrome.downloads.onChanged.addListener(async (delta) => {
     } else {
       revokeWorkerBlob(job.id);
     }
+    drainQueue().catch(() => {});
   }
 });
 
@@ -1505,8 +1616,68 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             sendToEngineHost({ action: 'PAUSE_ENGINE_JOB', jobId: job.id }).catch(() => {});
           }
           await updateJob(job.id, { status: 'paused', state: 'paused', speedBps: 0, eta: 0, error: '', recovered: false, userPaused: true });
+          await drainQueue().catch(() => {});
         }
         sendResponse({ ok: true });
+        return;
+      }
+
+      case 'PAUSE_ALL_JOBS': {
+        const jobs = await listJobs();
+        let pausedCount = 0;
+        for (const job of jobs) {
+          if (
+            job.status === 'downloading' ||
+            job.status === 'queued' ||
+            job.status === 'waiting' ||
+            job.status === 'waiting_network'
+          ) {
+            if (job.engine === 'native') {
+              await pauseNativeDownload(job.id);
+            } else {
+              sendToEngineHost({ action: 'PAUSE_ENGINE_JOB', jobId: job.id }).catch(() => {});
+            }
+            await updateJob(job.id, {
+              status: 'paused',
+              state: 'paused',
+              speedBps: 0,
+              eta: 0,
+              error: '',
+              recovered: false,
+              userPaused: true
+            });
+            pausedCount += 1;
+          }
+        }
+        await syncGlobalDownloadBadge(await listJobs());
+        sendResponse({ ok: true, paused: pausedCount });
+        return;
+      }
+
+      case 'RESUME_ALL_JOBS': {
+        const jobs = await listJobs();
+        let queuedCount = 0;
+        for (const j of jobs) {
+          if (
+            j.engine === 'browser' &&
+            (j.status === 'paused' || j.status === 'waiting' || j.status === 'waiting_network' || j.recovered)
+          ) {
+            await updateJob(j.id, {
+              status: 'queued',
+              state: 'queued',
+              userPaused: false,
+              recovered: false,
+              error: 'Queued — waiting for parallel slot'
+            });
+            queuedCount += 1;
+          } else if (j.engine === 'browser' && j.status === 'needs_refresh') {
+            await resumeBrowserJob(j.id, { forceRefresh: true, acceptRestart: false }).catch(() => {});
+            queuedCount += 1;
+          }
+        }
+        await dismissRecoveryBanner();
+        await drainQueue();
+        sendResponse({ ok: true, resumed: queuedCount });
         return;
       }
 
@@ -1573,16 +1744,65 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             j.engine === 'browser' &&
             (j.recovered || j.status === 'paused' || j.status === 'needs_refresh' || j.status === 'waiting')
         );
-        let ok = 0;
         for (const j of targets) {
-          const res = await resumeBrowserJob(j.id, {
-            forceRefresh: j.status === 'needs_refresh',
-            acceptRestart: false
-          });
-          if (res.ok) ok += 1;
+          if (j.status === 'needs_refresh') {
+            await resumeBrowserJob(j.id, { forceRefresh: true, acceptRestart: false }).catch(() => {});
+          } else {
+            await updateJob(j.id, {
+              status: 'queued',
+              state: 'queued',
+              userPaused: false,
+              recovered: false,
+              error: 'Queued — waiting for parallel slot'
+            });
+          }
         }
         await dismissRecoveryBanner();
-        sendResponse({ ok: true, resumed: ok, total: targets.length });
+        await drainQueue();
+        sendResponse({ ok: true, resumed: targets.length, total: targets.length });
+        return;
+      }
+
+      case 'SET_JOB_PRIORITY': {
+        const jobId = msg.jobId;
+        const priority = normalizePriority(msg.priority);
+        if (jobId) {
+          await updateJob(jobId, { priority });
+          await drainQueue().catch(() => {});
+        }
+        sendResponse({ ok: true, priority });
+        return;
+      }
+
+      case 'RENAME_JOB': {
+        const jobId = msg.jobId;
+        const job = jobId ? await getJob(jobId) : null;
+        if (!job) {
+          sendResponse({ ok: false, error: 'Job not found' });
+          return;
+        }
+        if (job.status === 'completed' || job.state === 'done') {
+          sendResponse({ ok: false, error: 'Cannot rename a completed download' });
+          return;
+        }
+        const safeName = sanitizeCustomFilename(msg.filename, job.ext || 'mp4');
+        await updateJob(jobId, { filename: safeName });
+        if (job.engine !== 'native') {
+          await sendToEngineHost({
+            action: 'RENAME_ENGINE_JOB',
+            jobId,
+            filename: safeName
+          }).catch(() => {});
+        }
+        sendResponse({ ok: true, filename: safeName });
+        return;
+      }
+
+      case 'SET_MAX_PARALLEL': {
+        const maxParallelDownloads = Math.max(1, Math.min(10, Math.round(Number(msg.maxParallelDownloads) || 2)));
+        const next = await saveSettings({ maxParallelDownloads });
+        await drainQueue().catch(() => {});
+        sendResponse({ ok: true, maxParallelDownloads: next.maxParallelDownloads });
         return;
       }
 
@@ -1618,11 +1838,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const connections = Math.max(1, Math.min(16, Number(msg.connections) || 4));
         if (jobId) {
           await updateJob(jobId, { connections });
-          // Apply on next resume; also poke a live job by pause-less SET via resume threads
           await sendToEngineHost({
-            action: 'SET_SPEED_LIMIT',
+            action: 'SET_JOB_CONNECTIONS',
             jobId,
-            bytesPerSec: (await getJob(jobId))?.speedLimitBps || 0
+            connections
           }).catch(() => {});
         }
         sendResponse({ ok: true, connections });
@@ -1640,6 +1859,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             await clearHeaderRules(job.id);
           }
           await deleteJob(job.id);
+          await drainQueue().catch(() => {});
           await syncGlobalDownloadBadge(await listJobs());
         }
         sendResponse({ ok: true });
@@ -1679,12 +1899,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           }
         }
         if (job && job.media && job.format) {
+          sendToEngineHost({ action: 'CANCEL_ENGINE_JOB', jobId: job.id }).catch(() => {});
+          await clearHeaderRules(job.id);
           await deleteJob(job.id);
-          const res = await startDownloadJob({ media: job.media, format: job.format });
+          const res = await startDownloadJob({
+            media: { ...job.media, thumbnail: job.thumbnail || job.media.thumbnail || '' },
+            format: job.format,
+            priority: job.priority || 'normal',
+            customFilename: job.filename || '',
+            speedLimitBps: job.speedLimitBps || 0,
+            connections: job.connections || 0
+          });
           sendResponse(res);
           return;
         }
-        sendResponse({ success: false });
+        sendResponse({ success: false, error: 'Original media metadata unavailable for retry' });
         return;
       }
 
@@ -1726,6 +1955,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       case 'SAVE_SETTINGS': {
         const next = await saveSettings(msg.patch || {});
+        if (msg.patch && msg.patch.maxParallelDownloads !== undefined) {
+          await drainQueue().catch(() => {});
+        }
         sendResponse({ ok: true, settings: next });
         return;
       }
@@ -1741,13 +1973,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const persisted = accumulatePersistedSample(existing?.speedHistory || [], now, speedBps, acc);
         speedPersistAcc.set(msg.jobId, persisted.acc);
 
-        // Global speed history (sum of active job speeds approximated by this tick)
+        // Global speed history (sum of all active downloading jobs' speeds)
         try {
+          const allJobs = await listJobs();
+          let totalBps = speedBps;
+          for (const j of allJobs) {
+            if (j.id !== msg.jobId && j.status === 'downloading' && (j.speedBps || 0) > 0) {
+              totalBps += j.speedBps;
+            }
+          }
           const gKey = STORAGE_KEYS.GLOBAL_SPEED_HISTORY;
           const gStore = await chrome.storage.local.get(gKey);
           const gHist = Array.isArray(gStore[gKey]) ? gStore[gKey] : [];
           const gAcc = speedPersistAcc.get('__global__') || { lastPersistAt: 0, sumBps: 0, count: 0 };
-          const gNext = accumulatePersistedSample(gHist, now, speedBps, gAcc);
+          const gNext = accumulatePersistedSample(gHist, now, totalBps, gAcc);
           speedPersistAcc.set('__global__', gNext.acc);
           if (gNext.didPersist) {
             await chrome.storage.local.set({ [gKey]: gNext.history.slice(-PERSIST_RING_CAPACITY) });
@@ -1823,6 +2062,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         await clearHeaderRules(msg.jobId);
         flashBadge('!', '#DC2626');
         sendNotification('Download failed', msg.error || 'Stream download error');
+        drainQueue().catch(() => {});
         sendResponse({ ok: true });
         return;
       }

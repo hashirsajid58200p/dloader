@@ -14,6 +14,7 @@ import { DEFAULT_SETTINGS, createId } from './schema.js';
  * @property {string} filename
  * @property {string} quality
  * @property {string} ext
+ * @property {string} [thumbnail]
  * @property {string} host
  * @property {string} sourceUrl
  * @property {string} protocol
@@ -64,6 +65,7 @@ import { DEFAULT_SETTINGS, createId } from './schema.js';
  * @property {string} quality
  * @property {string} ext
  * @property {number} sizeBytes
+ * @property {string} [thumbnail]
  * @property {string} host
  * @property {string} sourceUrl
  * @property {string} engine
@@ -324,6 +326,7 @@ export async function addHistoryEntry(entry) {
       ext: entry.ext || 'mp4',
       sizeBytes: entry.sizeBytes || 0,
       host: entry.host || '',
+      thumbnail: entry.thumbnail || /** @type {any} */ (entry).media?.thumbnail || '',
       sourceUrl: entry.sourceUrl || '',
       engine: entry.engine || 'browser',
       completedAt: Date.now()

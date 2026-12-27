@@ -90,6 +90,12 @@ const TABLE = Object.freeze({
     action: 'Resume — the stalled chunk will be retried.',
     primary: 'resume'
   },
+  verification_failed: {
+    title: 'Verification failed',
+    reason: 'The assembled file failed media integrity, track, or duration verification and was not marked complete.',
+    action: 'Retry the download or pick a different quality.',
+    primary: 'retry'
+  },
   cancelled: {
     title: 'Cancelled',
     reason: 'Download was cancelled by the user.',
@@ -124,4 +130,36 @@ export function shortErrorLabel(errorCode, fallbackMessage = '') {
   const d = describeJobError(errorCode, fallbackMessage);
   if (errorCode && TABLE[errorCode]) return `${d.title} — ${d.action.split('—')[0].trim()}`;
   return fallbackMessage || d.title;
+}
+
+/**
+ * Build a clean, copyable diagnostic text block for a failed/needs_refresh job.
+ * Never includes request headers, cookies, or authorization tokens.
+ * @param {any} job
+ * @returns {string}
+ */
+export function formatErrorDetails(job) {
+  if (!job || typeof job !== 'object') return 'Dloader Error Report\nNo job details available.';
+  const d = describeJobError(job.errorCode, job.error || '');
+  const lines = [
+    'Dloader Error Details',
+    `Time: ${new Date().toISOString()}`,
+    `Job ID: ${job.id || 'unknown'}`,
+    `Filename: ${job.filename || 'unknown'}`,
+    `Host: ${job.host || 'unknown'}`,
+    `Protocol: ${job.protocol || 'unknown'} (${job.engine || 'browser'})`,
+    `State: ${job.state || job.status || 'unknown'}`,
+    `Error Code: ${job.errorCode || 'none'}`,
+    `Summary: ${d.title}`,
+    `Message: ${job.error || d.reason}`,
+    `Progress: ${Math.round(Number(job.progress) || 0)}% (${Number(job.downloadedBytes) || 0} / ${Number(job.totalBytes) || 0} bytes)`
+  ];
+  if ((Number(job.segmentsTotal) || 0) > 0) {
+    lines.push(`Chunks: ${Number(job.segmentsDone) || 0}/${Number(job.segmentsTotal) || 0}`);
+  }
+  if ((Number(job.connections) || 0) > 0) {
+    lines.push(`Connections: ${Number(job.connections)}`);
+  }
+  lines.push(`Suggested Action: ${d.action}`);
+  return lines.join('\n');
 }

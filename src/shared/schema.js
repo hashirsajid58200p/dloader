@@ -10,6 +10,7 @@ export const DEFAULT_SETTINGS = {
   auto_resume_recovered: true,
   proxyUrl: '',
   threads: 4,
+  maxParallelDownloads: 2,
   speedLimitBps: 0,
   minSizeBytes: 512 * 1024 // 512 KB default to skip tiny ads & previews
 };
@@ -62,6 +63,31 @@ export function sanitizeFilename(title, qualityLabel = '', ext = 'mp4') {
   const cleanExt = (ext || 'mp4').replace(/[^a-z0-9]/gi, '').toLowerCase() || 'mp4';
   const suffix = cleanQuality ? ` [${cleanQuality}]` : '';
   return `${base}${suffix}.${cleanExt}`;
+}
+
+/**
+ * Sanitize a user-entered custom filename before saving (strips path traversal & unsafe chars,
+ * preserves a valid extension or appends `fallbackExt`).
+ */
+export function sanitizeCustomFilename(rawName, fallbackExt = 'mp4') {
+  const safeExt = (fallbackExt || 'mp4').replace(/[^a-z0-9]/gi, '').toLowerCase() || 'mp4';
+  let cleaned = String(rawName || '')
+    .replace(/\.\.+/g, ' ')
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!cleaned) return `video.${safeExt}`;
+
+  const extMatch = /\.([a-z0-9]{1,6})$/i.exec(cleaned);
+  let ext = safeExt;
+  if (extMatch) {
+    ext = extMatch[1].toLowerCase();
+    cleaned = cleaned.slice(0, -extMatch[0].length).trim();
+  }
+
+  cleaned = cleaned.replace(/^\.+|\.+$/g, '').trim().slice(0, 120) || 'video';
+  return `${cleaned}.${ext}`;
 }
 
 export function qualityRank(height, bandwidth = 0, hasVideo = true, fps = 0, isConverted = false) {

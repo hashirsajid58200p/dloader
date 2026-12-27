@@ -9,6 +9,7 @@ import {
 import { LIVE_RING_CAPACITY, pushSpeedSample } from '../shared/speed-samples.js';
 import { isJobStorageChange, listJobs } from '../shared/storage.js';
 import { initEngineHostBridge } from '../engine/host-bridge.js';
+import { sortJobsByQueuePriority } from '../background/queue-scheduler.js';
 import { renderJobCard } from '../ui/job-card.js';
 import { createSpeedGraph } from '../ui/speed-graph.js';
 
@@ -27,12 +28,15 @@ const els = {
   history: document.getElementById('mgr-history'),
   clearDone: document.getElementById('mgr-clear-done'),
   clearHistory: document.getElementById('mgr-clear-history'),
+  pauseAllBtn: document.getElementById('mgr-pause-all'),
+  resumeAllToolbarBtn: document.getElementById('mgr-resume-all-btn'),
   recoveryBanner: document.getElementById('mgr-recovery-banner'),
   recoveryText: document.getElementById('mgr-recovery-text'),
   resumeAll: document.getElementById('mgr-resume-all'),
   dismissRecovery: document.getElementById('mgr-dismiss-recovery'),
   incognitoWarn: document.getElementById('mgr-incognito-warn'),
   globalLimit: document.getElementById('mgr-global-limit'),
+  maxParallel: document.getElementById('mgr-max-parallel'),
   globalThreads: document.getElementById('mgr-global-threads'),
   autoResume: document.getElementById('mgr-auto-resume'),
   globalSpeed: document.getElementById('mgr-global-speed'),
@@ -47,6 +51,8 @@ const liveSpeedByJob = new Map();
 let liveGlobalSpeed = [];
 /** @type {ReturnType<typeof createSpeedGraph> | null} */
 let globalGraph = null;
+/** @type {Set<string>} */
+const editingJobIds = new Set();
 
 function sendMsg(payload) {
   return new Promise((resolve) => {
@@ -151,29 +157,46 @@ async function handleJobAction(action, job, value) {
     case 'connections':
       await sendMsg({ action: 'SET_JOB_CONNECTIONS', jobId: job.id, connections: value || 4 });
       break;
+    case 'priority':
+      await sendMsg({ action: 'SET_JOB_PRIORITY', jobId: job.id, priority: value || 'normal' });
+      break;
+    case 'rename':
+      await sendMsg({ action: 'RENAME_JOB', jobId: job.id, filename: String(value || '') });
+      break;
+    case 'copy_error':
+      break;
     default:
       break;
   }
 }
 
-function renderQueue(jobs) {
-  latestJobs = jobs || [];
-  els.queue.replaceChildren();
+function isUserInteractingWithQueueInput() {
+  if (editingJobIds.size > 0) return true;
+  const activeEl = document.activeElement;
+  if (!activeEl || !els.queue) return false;
+  return els.queue.contains(activeEl) && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'SELECT');
+}
 
-  const active = jobs.filter((j) =>
+function renderQueue(jobs, forceRender = false) {
+  const ordered = sortJobsByQueuePriority(jobs || []);
+  latestJobs = ordered;
+
+  const active = ordered.filter((j) =>
     j.status === 'downloading' ||
     j.status === 'muxing' ||
+    j.status === 'queued' ||
     j.status === 'paused' ||
     j.status === 'waiting' ||
+    j.status === 'waiting_network' ||
     j.status === 'needs_refresh'
   ).length;
-  els.queueCount.textContent = `${active} active · ${jobs.length} total`;
+  els.queueCount.textContent = `${active} active · ${ordered.length} total`;
   document.title = active > 0 ? `(${active}) Dloader — Download Manager` : 'Dloader — Download Manager';
 
-  // Live speed samples for graphs
+  // Live speed samples for graphs (always update even while editing a job input)
   const now = Date.now();
   let globalBps = 0;
-  for (const job of jobs) {
+  for (const job of ordered) {
     if (job.status === 'downloading' && job.speedBps > 0) {
       globalBps += job.speedBps;
       const ring = liveSpeedByJob.get(job.id) || [];
@@ -187,7 +210,14 @@ function renderQueue(jobs) {
     globalGraph.draw(hist);
   }
 
-  if (jobs.length === 0) {
+  // Never clobber focus/typed text while user is editing an input inside a job card
+  if (!forceRender && isUserInteractingWithQueueInput()) {
+    return;
+  }
+
+  els.queue.replaceChildren();
+
+  if (ordered.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'bg-surface border border-line rounded-lg py-10 flex flex-col items-center justify-center gap-3 text-center';
     const img = document.createElement('img');
@@ -202,10 +232,17 @@ function renderQueue(jobs) {
     return;
   }
 
-  for (const job of jobs) {
+  for (const job of ordered) {
     const card = renderJobCard(job, {
       mode: 'full',
       liveSpeedSamples: liveSpeedByJob.get(job.id) || job.speedHistory || [],
+      onEditStateChange: (jobId, editing) => {
+        if (editing) editingJobIds.add(jobId);
+        else {
+          editingJobIds.delete(jobId);
+          listJobs().then((j) => renderQueue(j, true)).catch(() => {});
+        }
+      },
       onAction: (action, j, value) => {
         handleJobAction(action, j, value).catch(() => {});
       }
@@ -229,14 +266,29 @@ function renderHistory(items) {
     row.className = 'bg-surface border border-line rounded-lg p-4 flex items-center justify-between gap-3';
 
     const left = document.createElement('div');
-    left.className = 'min-w-0 flex-1';
+    left.className = 'min-w-0 flex-1 flex items-center gap-3';
+    if (item.thumbnail) {
+      const thumbBox = document.createElement('div');
+      thumbBox.className = 'w-14 h-9 rounded bg-raised border border-line overflow-hidden shrink-0 flex items-center justify-center';
+      const img = document.createElement('img');
+      img.src = item.thumbnail;
+      img.referrerPolicy = 'no-referrer';
+      img.alt = '';
+      img.className = 'w-full h-full object-cover';
+      img.addEventListener('error', () => thumbBox.remove(), { once: true });
+      thumbBox.appendChild(img);
+      left.appendChild(thumbBox);
+    }
+    const textCol = document.createElement('div');
+    textCol.className = 'min-w-0 flex-1';
     const name = document.createElement('p');
     name.className = 'text-[13px] font-medium text-ink leading-none truncate';
     name.textContent = item.filename;
     const meta = document.createElement('p');
     meta.className = 'mt-1.5 text-[11px] font-mono leading-none tabular-nums text-ink-muted';
     meta.textContent = [item.quality, formatBytes(item.sizeBytes), item.host].filter(Boolean).join(' · ');
-    left.append(name, meta);
+    textCol.append(name, meta);
+    left.appendChild(textCol);
 
     const actions = document.createElement('div');
     actions.className = 'flex items-center gap-2 shrink-0';
@@ -272,6 +324,9 @@ function applySettingsControls(settings, globalHist) {
     els.globalLimit.value = settings.speedLimitBps > 0
       ? String(Math.round(settings.speedLimitBps / 1024))
       : '0';
+  }
+  if (els.maxParallel) {
+    els.maxParallel.value = String(settings.maxParallelDownloads || DEFAULT_SETTINGS.maxParallelDownloads);
   }
   if (els.globalThreads) els.globalThreads.value = String(settings.threads || 4);
   if (els.autoResume) els.autoResume.checked = Boolean(settings.auto_resume_recovered);
@@ -339,6 +394,12 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 els.clearDone.addEventListener('click', () => sendMsg({ action: 'CLEAR_COMPLETED_QUEUE' }));
 els.clearHistory.addEventListener('click', () => sendMsg({ action: 'CLEAR_HISTORY' }));
+els.pauseAllBtn?.addEventListener('click', () => {
+  sendMsg({ action: 'PAUSE_ALL_JOBS' }).then(() => refresh());
+});
+els.resumeAllToolbarBtn?.addEventListener('click', () => {
+  sendMsg({ action: 'RESUME_ALL_JOBS' }).then(() => refresh());
+});
 els.resumeAll?.addEventListener('click', () => {
   sendMsg({ action: 'RESUME_ALL_RECOVERED' }).then(() => refresh());
 });
@@ -354,6 +415,10 @@ els.dismissRecovery?.addEventListener('click', () => {
 els.globalLimit?.addEventListener('change', () => {
   const kb = Math.max(0, Number(els.globalLimit.value) || 0);
   sendMsg({ action: 'SET_SPEED_LIMIT', bytesPerSec: kb * 1024 });
+});
+els.maxParallel?.addEventListener('change', () => {
+  const n = Math.max(1, Math.min(10, Number(els.maxParallel.value) || 2));
+  sendMsg({ action: 'SET_MAX_PARALLEL', maxParallelDownloads: n });
 });
 els.globalThreads?.addEventListener('change', () => {
   sendMsg({ action: 'SAVE_SETTINGS', patch: { threads: Number(els.globalThreads.value) || 4 } });

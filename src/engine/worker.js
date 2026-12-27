@@ -224,6 +224,10 @@ self.onmessage = (event) => {
         });
       }
 
+      if (msg.globalSpeedLimitBps !== undefined) {
+        sharedGlobalLimiter.setLimit(Number(msg.globalSpeedLimitBps) || 0);
+      }
+
       const protocol = String(msg.format?.protocol || 'direct');
       const isDirectRange = protocol === 'direct' && !msg.format?.audioUrl;
       const isSegmentDurable = protocol === 'hls' || protocol === 'dash' || protocol === 'split';
@@ -340,6 +344,9 @@ self.onmessage = (event) => {
 
     case 'RESUME_JOB': {
       const jobId = String(msg.jobId || '');
+      if (msg.globalSpeedLimitBps !== undefined) {
+        sharedGlobalLimiter.setLimit(Number(msg.globalSpeedLimitBps) || 0);
+      }
       if (runningLegacyJobIds.has(jobId)) {
         resumeProcessorJob(jobId);
         return;
@@ -349,7 +356,11 @@ self.onmessage = (event) => {
           const callbacks = makeDurableCallbacks();
           if (kind === 'none' && msg.format?.url) {
             // Job failed during initial probe (0% before journal creation) — start cleanly with refreshed URL.
-            const protocol = String(msg.format?.protocol || 'direct');
+            if (msg.globalSpeedLimitBps !== undefined) {
+        sharedGlobalLimiter.setLimit(Number(msg.globalSpeedLimitBps) || 0);
+      }
+
+      const protocol = String(msg.format?.protocol || 'direct');
             const url = msg.newUrl || msg.format.url;
             const audioUrl = msg.newAudioUrl || msg.format.audioUrl || undefined;
             if (protocol === 'hls' || protocol === 'dash' || protocol === 'split') {
@@ -496,6 +507,34 @@ self.onmessage = (event) => {
           .catch(() => {});
       } else {
         sharedGlobalLimiter.setLimit(bps);
+      }
+      return;
+    }
+
+    case 'SET_JOB_CONNECTIONS': {
+      const jobId = String(msg.jobId || '');
+      const connections = Number(msg.connections) || 4;
+      if (jobId) {
+        resolveDurableEngineKind(jobId)
+          .then((kind) => {
+            if (kind === 'segments') return segmentEngine.setJobConnections(jobId, connections);
+            return rangeEngine.setJobConnections(jobId, connections);
+          })
+          .catch(() => {});
+      }
+      return;
+    }
+
+    case 'RENAME_JOB': {
+      const jobId = String(msg.jobId || '');
+      const filename = String(msg.filename || '');
+      if (jobId && filename) {
+        resolveDurableEngineKind(jobId)
+          .then((kind) => {
+            if (kind === 'segments') return segmentEngine.renameJob(jobId, filename);
+            return rangeEngine.renameJob(jobId, filename);
+          })
+          .catch(() => {});
       }
       return;
     }

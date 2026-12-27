@@ -11,6 +11,7 @@ import {
   formatSpeed
 } from '../shared/schema.js';
 import { isJobStorageChange, listJobs } from '../shared/storage.js';
+import { sortJobsByQueuePriority } from '../background/queue-scheduler.js';
 import { renderJobCard } from '../ui/job-card.js';
 
 function createIconSpan(iconClass, sizeClass = 'w-3.5 h-3.5') {
@@ -530,8 +531,16 @@ function renderQueue() {
   const container = els.queueList;
   container.replaceChildren();
 
-  const jobs = state.queue || [];
-  const activeCount = jobs.filter((j) => j.status === 'downloading' || j.status === 'muxing' || j.status === 'paused' || j.status === 'waiting' || j.status === 'needs_refresh').length;
+  const jobs = sortJobsByQueuePriority(state.queue || []);
+  const activeCount = jobs.filter((j) =>
+    j.status === 'downloading' ||
+    j.status === 'muxing' ||
+    j.status === 'queued' ||
+    j.status === 'paused' ||
+    j.status === 'waiting' ||
+    j.status === 'waiting_network' ||
+    j.status === 'needs_refresh'
+  ).length;
 
   els.queueBadge.textContent = String(activeCount);
   els.queueBadge.classList.toggle('hidden', activeCount === 0);
@@ -571,6 +580,7 @@ function renderQueue() {
         else if (action === 'cancel') await sendMsg({ action: 'CANCEL_JOB', jobId: j.id });
         else if (action === 'open') await sendMsg({ action: 'OPEN_DOWNLOAD', filePath: j.filePath, downloadId: j.downloadId });
         else if (action === 'show') await sendMsg({ action: 'SHOW_DOWNLOAD', filePath: j.filePath, downloadId: j.downloadId });
+        else if (action === 'copy_error') showToast('Error details copied');
       }
     });
     container.appendChild(card);

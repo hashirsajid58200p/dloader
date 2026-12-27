@@ -375,6 +375,7 @@ export function initEngineHostBridge({ hostKind }) {
             headers: msg.headers,
             threads: msg.threads,
             speedLimitBps: msg.speedLimitBps,
+            globalSpeedLimitBps: msg.globalSpeedLimitBps,
             chunkSize: msg.chunkSize,
             mediabunnyWorkerUrl
           });
@@ -420,6 +421,7 @@ export function initEngineHostBridge({ hostKind }) {
             pageUrl: msg.pageUrl,
             threads: msg.threads,
             speedLimitBps: msg.speedLimitBps,
+            globalSpeedLimitBps: msg.globalSpeedLimitBps,
             mediabunnyWorkerUrl
           });
           sendResponse({ ok: true });
@@ -486,6 +488,24 @@ export function initEngineHostBridge({ hostKind }) {
           cmd: 'SET_SPEED_LIMIT',
           jobId: msg.jobId || '',
           bytesPerSec: msg.bytesPerSec || 0
+        });
+        sendResponse({ ok: true });
+        return true;
+
+      case 'SET_JOB_CONNECTIONS':
+        worker?.postMessage({
+          cmd: 'SET_JOB_CONNECTIONS',
+          jobId: msg.jobId || '',
+          connections: msg.connections || 4
+        });
+        sendResponse({ ok: true });
+        return true;
+
+      case 'RENAME_ENGINE_JOB':
+        worker?.postMessage({
+          cmd: 'RENAME_JOB',
+          jobId: msg.jobId || '',
+          filename: msg.filename || ''
         });
         sendResponse({ ok: true });
         return true;

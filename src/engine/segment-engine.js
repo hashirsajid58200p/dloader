@@ -1895,6 +1895,36 @@ export class SegmentDownloadEngine {
   }
 
   /**
+   * Persist a renamed output filename into the durable journal so it survives restart and handoff.
+   * @param {string} jobId
+   * @param {string} filename
+   */
+  async renameJob(jobId, filename) {
+    if (!filename) return;
+    await this.store.journal.mutateJob(jobId, (cur) => {
+      cur.filename = filename;
+      return cur;
+    }).catch(() => {});
+  }
+
+  /**
+   * Update per-job connection count durably and adjust active worker limit live if running.
+   * @param {string} jobId
+   * @param {number} connections
+   */
+  async setJobConnections(jobId, connections) {
+    const n = Math.max(1, Math.min(8, Math.round(Number(connections) || 4)));
+    const run = this._runs.get(jobId);
+    if (run) {
+      run.activeLimit = n;
+    }
+    await this.store.journal.mutateJob(jobId, (cur) => {
+      cur.connections = n;
+      return cur;
+    }).catch(() => {});
+  }
+
+  /**
    * Called ONLY after `chrome.downloads` confirms `state === 'complete'` and matching size.
    * Transitions journal to `done` and deletes staged OPFS files.
    * @param {string} jobId

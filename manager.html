@@ -29,6 +29,8 @@
     </div>
     <div class="flex items-center gap-2 flex-wrap justify-end">
       <span id="mgr-engine-pill" class="h-8 px-3 rounded bg-raised border border-line text-[12px] text-ink-secondary font-mono inline-flex items-center leading-none">Checking engine…</span>
+      <button id="mgr-pause-all" type="button" class="dl-btn dl-btn-md dl-btn-secondary"><span class="dl-btn-label">Pause all</span></button>
+      <button id="mgr-resume-all-btn" type="button" class="dl-btn dl-btn-md dl-btn-primary"><span class="dl-btn-label">Resume all</span></button>
       <button id="mgr-clear-done" type="button" class="dl-btn dl-btn-md dl-btn-muted"><span class="dl-btn-label">Clear done</span></button>
     </div>
   </header>
@@ -55,6 +57,16 @@
         <label class="flex flex-col gap-1 text-[12px] text-ink-secondary">
           Speed limit (KB/s, 0 = unlimited)
           <input id="mgr-global-limit" type="number" min="0" step="64" value="0" class="h-8 w-28 bg-raised border border-line rounded px-2 text-[12px] font-mono text-ink tabular-nums" />
+        </label>
+        <label class="flex flex-col gap-1 text-[12px] text-ink-secondary">
+          Max parallel
+          <select id="mgr-max-parallel" class="h-8 bg-raised border border-line rounded text-[12px] text-ink py-0 pl-2.5 pr-7">
+            <option value="1">1</option>
+            <option value="2" selected>2</option>
+            <option value="3">3</option>
+            <option value="4">4</option>
+            <option value="6">6</option>
+          </select>
         </label>
         <label class="flex flex-col gap-1 text-[12px] text-ink-secondary">
           Default connections

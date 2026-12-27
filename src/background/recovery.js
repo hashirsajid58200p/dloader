@@ -8,6 +8,7 @@
 import { STORAGE_KEYS } from '../shared/constants.js';
 import { ERROR_CODES } from '../shared/errors.js';
 import { JOB_STATES, canTransition } from '../engine/state-machine.js';
+import { compareQueueJobs } from './queue-scheduler.js';
 
 /** In-flight UI / journal states that must be normalized after a crash. */
 const ORPHAN_STATUSES = new Set([
@@ -64,7 +65,7 @@ const ORPHAN_STATES = new Set([
  * @property {(jobId: string) => Promise<void>} [clearHeaderRules]
  * @property {(job: any) => Promise<void>} [addHistoryEntry]
  * @property {(banner: RecoveryBanner | null) => Promise<void>} [saveBanner]
- * @property {() => Promise<{ auto_resume_recovered?: boolean }>} [getSettings]
+ * @property {() => Promise<{ auto_resume_recovered?: boolean, maxParallelDownloads?: number }>} [getSettings]
  * @property {(jobId: string) => Promise<void>} [autoResumeJob]
  * @property {Set<string>} [excludeJobIds]
  */
@@ -247,12 +248,33 @@ export async function runRecoveryPass(reason, deps) {
     await deps.saveBanner(null);
   }
 
-  // Auto-resume recovered downloads by default unless user explicitly disabled `auto_resume_recovered`
+  // Auto-resume recovered downloads by default unless user explicitly disabled `auto_resume_recovered`.
+  // Respects `maxParallelDownloads` and queue priority: top N auto-resume, overflow jobs wait in `queued`.
   if (deps.getSettings && deps.autoResumeJob && recoveredJobIds.length > 0) {
     try {
       const settings = await deps.getSettings();
       if (settings?.auto_resume_recovered !== false) {
-        for (const id of recoveredJobIds) {
+        const latestJobs = await deps.listJobs();
+        const byId = new Map(latestJobs.map((j) => [j.id, j]));
+        const maxParallel = Math.max(1, Math.min(10, Math.round(Number(settings?.maxParallelDownloads) || 2)));
+        const orderedIds = [...recoveredJobIds].sort((a, b) => compareQueueJobs(byId.get(a), byId.get(b)));
+
+        const toResumeNow = orderedIds.slice(0, maxParallel);
+        const toQueueOverflow = orderedIds.slice(maxParallel);
+
+        for (const id of toQueueOverflow) {
+          await deps.updateJob(id, {
+            status: 'queued',
+            state: JOB_STATES.QUEUED,
+            speedBps: 0,
+            eta: 0,
+            recovered: false,
+            userPaused: false,
+            error: 'Queued — waiting for parallel slot'
+          });
+        }
+
+        for (const id of toResumeNow) {
           await deps.autoResumeJob(id).catch(() => {});
         }
       }
